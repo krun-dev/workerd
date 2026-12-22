@@ -1,0 +1,138 @@
+diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/server/factory/experimental-cpu-limit.h
+--- a/src/workerd/server/factory/experimental-cpu-limit.h
++++ b/src/workerd/server/factory/experimental-cpu-limit.h
+@@ -176,8 +176,27 @@
+   return kj::heap<StartupCpuScope>(lock, result, limit);
+ }
+ 
++// Only the trusted specialization needs bookkeeping across turns. The
++// ordinary path keeps its original counter, object size and scope operations.
++template <bool enabled>
++struct CpuTurnState {};
++
++template <>
++struct CpuTurnState<true> {
++  uint64_t completedNs = 0;
++  uint32_t depth = 0;
++
++  void leave(CpuBudget& budget) {
++    if (--depth == 0 && !budget.exceeded.load()) {
++      completedNs += budget.usedNs;
++      budget.usedNs = 0;
++    }
++  }
++};
++
+ // Own one of these per IoContext instead of storing counters on WorkerService (which is shared
+ // by all requests). Everything except CPU enforcement delegates to the existing host policy.
++template <bool perTurn>
+ class RequestCpuLimiter final: public LimitEnforcer {
+  public:
+   RequestCpuLimiter(kj::Own<LimitEnforcer> inner, uint64_t limitNs, kj::StringPtr workerName)
+@@ -191,7 +210,15 @@
+ 
+   kj::Own<void> enterJs(jsg::Lock& lock, IoContext&) override {
+     requireLimitsNotExceeded();
+-    return kj::heap<CpuScope>(budget, lock.v8Isolate, [this]() { reportExceeded(); });
++    if constexpr (perTurn) {
++      // IoContext drains microtasks before leaving this scope. Re-entry cannot
++      // replenish a running turn. Only the outermost exit returns to the loop.
++      ++turn.depth;
++    }
++    return kj::heap<CpuScope>(budget, lock.v8Isolate, [this]() {
++      reportExceeded();
++      if constexpr (perTurn) turn.leave(budget);
++    });
+   }
+   kj::Maybe<EventOutcome> getLimitsExceeded() override {
+     if (budget.exceeded.load()) return EventOutcome::EXCEEDED_CPU;
+@@ -209,6 +236,7 @@
+     if (!budget.exceeded.load()) {
+       budget.usedNs = 0;
+       reportedNs = 0;
++      if constexpr (perTurn) turn.completedNs = 0;
+     }
+   }
+   void newSubrequest(bool inHouse) override {
+@@ -238,6 +266,7 @@
+   void reportMetrics(RequestObserver& observer) override {
+     inner->reportMetrics(observer);
+     auto current = budget.usedNs;
++    if constexpr (perTurn) current += turn.completedNs;
+     if (current > reportedNs) {
+       observer.reportCpuTime(int64_t(current - reportedNs) * kj::NANOSECONDS);
+       reportedNs = current;
+@@ -262,6 +291,7 @@
+   kj::Own<LimitEnforcer> inner;
+   CpuBudget budget;
+   uint64_t reportedNs = 0;
++  [[no_unique_address]] CpuTurnState<perTurn> turn;
+   kj::String workerName;
+   bool reported = false;
+   kj::ForkedPromise<void> exceededPromise = nullptr;
+@@ -269,13 +299,17 @@
+ };
+ 
+ inline kj::Own<LimitEnforcer> wrapExperimentalCpuLimiter(
+-    kj::Own<LimitEnforcer> inner, kj::StringPtr workerName) {
++    kj::Own<LimitEnforcer> inner, kj::StringPtr workerName, bool perTurn) {
+   auto limit = experimentalCpuBudgetNs("WORKERD_EXPERIMENTAL_CPU_MS");
+   const auto* metrics = std::getenv("WORKERD_EXPERIMENTAL_CPU_METRICS");
+   if (limit == 0 && (metrics == nullptr || kj::StringPtr(metrics) != "1"_kj)) return inner;
+   // Measurements are useful independently of enforcement. The maximum budget disables termination
+   // while preserving the same per-request accounting when the CPU limit is off.
+-  return kj::heap<RequestCpuLimiter>(kj::mv(inner), limit == 0 ? UINT64_MAX : limit, workerName);
++  if (perTurn && limit != 0) {
++    return kj::heap<RequestCpuLimiter<true>>(kj::mv(inner), limit, workerName);
++  }
++  return kj::heap<RequestCpuLimiter<false>>(
++      kj::mv(inner), limit == 0 ? UINT64_MAX : limit, workerName);
+ }
+ 
+ }  // namespace workerd::server
+diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
+--- a/src/workerd/server/factory/worker-factory-impl.h
++++ b/src/workerd/server/factory/worker-factory-impl.h
+@@ -197,6 +197,9 @@
+   kj::Vector<kj::Rc<IoChannelFactory::RpcChannel>> rpcChannels;
+   kj::Maybe<kj::String> accessBlobHeader;
+   bool isDynamic = false;
++#if __linux__
++  kj::String cpuTurnEntrypoint;
++#endif
+ 
+   kj::Maybe<kj::Own<const Worker>> worker;
+   // Held from compilation until `worker_set_ctx_exports()` fills the object in; none for a worker
+diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
+--- a/src/workerd/server/factory/worker-factory.c++
++++ b/src/workerd/server/factory/worker-factory.c++
+@@ -1200,7 +1200,9 @@
+   kj::Own<LimitEnforcer> requestLimits =
+       kj::refcounted<NullLimitEnforcer>(kj::addRef(*worker.memory));
+ #if __linux__
+-  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name);
++  const bool perTurn = worker.cpuTurnEntrypoint.size() != 0 && actor == kj::none &&
++      entrypointName.orDefault("") == worker.cpuTurnEntrypoint.asPtr();
++  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name, perTurn);
+ #endif
+   auto memoryObserver = kj::addRef(*observer);
+   auto entrypoint = newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
+@@ -1683,6 +1685,18 @@
+   auto impl = kj::refcounted<CompiledWorker::Impl>(constFactory, kj::mv(name));
+   impl->isDynamic = dynamicSource != kj::none;
+   if (impl->isDynamic) impl->memory->enableMetrics();
++#if __linux__
++  // Only operator-configured services qualify. Never trust a WorkerLoader
++  // name, a JavaScript export alone or a request header to select this policy.
++  if (!impl->isDynamic && configService != kj::none) {
++    auto service = std::getenv("WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE");
++    auto entrypoint = std::getenv("WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT");
++    if (service != nullptr && *service != '\0' && impl->name == kj::StringPtr(service) &&
++        entrypoint != nullptr && *entrypoint != '\0') {
++      impl->cpuTurnEntrypoint = kj::str(entrypoint);
++    }
++  }
++#endif
+   ErrorReporter errorReporter;
+   auto& options = *factory.options;
+   bool experimental = options.experimental;

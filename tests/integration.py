@@ -59,12 +59,17 @@ def healthy_benchmark(proc, name):
 
 
 @contextlib.contextmanager
-def server(budget, name):
+def server(budget, name, *, turns=False, trusted=False):
     env = os.environ.copy()
     env['WORKERD_EXPERIMENTAL_CPU_MS'] = str(budget)
     env['WORKERD_EXPERIMENTAL_STARTUP_CPU_MS'] = '1000'
+    command = [BINARY, 'serve', 'turns.capnp', '--experimental'] if turns else [
+        BINARY, 'serve', 'config.capnp']
+    if trusted:
+        env['WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE'] = 'test:entry'
+        env['WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT'] = 'Management'
     with open(ROOT / f'{name}.log', 'w') as log:
-        proc = subprocess.Popen([BINARY, 'serve', 'config.capnp'], cwd=ROOT,
+        proc = subprocess.Popen(command, cwd=ROOT,
                                 stdout=log, stderr=log, env=env)
         try:
             for _ in range(200):
@@ -158,6 +163,18 @@ with server(50, 'limited') as proc:
            alive=proc.poll() is None)
     record('dynamic_import_loop', result=request(path='/dynamic'), b=request(18872), a_next=request())
 
+# Use the same calibrated work and real timer yields on all three entrypoints.
+chunks = f'/chunks?n={max(1, n // 2)}&count=20'
+with server(50, 'turn_default', turns=True):
+    record('turn_default', result=request(18872, chunks))
+with server(50, 'turn_enabled', turns=True, trusted=True):
+    record('turn_enabled', trusted=request(18872, chunks), private=request(18873, chunks),
+           default=request(18871, chunks), loop=request(18872, '/loop'),
+           microtasks=request(18872, '/microtasks'), healthy=request(18872),
+           child_ok=request(18872, '/child?n=1&count=1'),
+           child=request(18872, chunks.replace('/chunks', '/child')))
+
+
 env = os.environ.copy()
 env['WORKERD_EXPERIMENTAL_CPU_MS'] = '0'
 try:
@@ -180,7 +197,14 @@ except subprocess.TimeoutExpired:
     record('startup_loop', error='timed out after 5 seconds')
 
 cases = {case['name']: case for case in results['cases']}
+turns = cases['turn_enabled']
 checks = {
+    'turn_requires_opt_in': cases['turn_default']['result'].get('status', 0) >= 500,
+    'turn_resumes_after_io': turns['trusted'].get('status') == 200,
+    'turn_other_entries_cumulative': all(turns[k].get('status', 0) >= 500 for k in ('default', 'private')),
+    'turn_dynamic_cumulative': turns['child_ok'].get('status') == 200 and turns['child'].get('status', 0) >= 500,
+    'turn_still_stops_loops': turns['healthy'].get('status') == 200 and
+                              all(turns[k].get('status', 0) >= 500 for k in ('loop', 'microtasks')),
     'baseline_loop_blocks_b': 'error' in cases['baseline_infinite_loop']['b'],
     'limit_log_identifies_worker': 'workerName = a;' in (ROOT / 'limited.log').read_text(),
     'io_wait_not_cpu': cases['io_wait_excluded']['result'].get('status') == 200,
