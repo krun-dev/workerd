@@ -16,7 +16,12 @@ jobs:
       - name: Fetch pinned upstream release tag
         run: |
           upstream_tag="v$(cut -d- -f1 VERSION)"
-          git -C upstream/workerd fetch --depth=1 origin tag "$upstream_tag"
+          if ! git -C upstream/workerd rev-parse -q --verify "refs/tags/$upstream_tag" >/dev/null; then
+            head_sha="$(git -C upstream/workerd rev-parse HEAD)"
+            tag_sha="$(git -C upstream/workerd ls-remote origin "refs/tags/$upstream_tag^{}" "refs/tags/$upstream_tag" | tail -n 1 | awk '{print $1}')"
+            test "$tag_sha" = "$head_sha"
+            git -C upstream/workerd fetch --no-tags origin "refs/tags/${upstream_tag}:refs/tags/${upstream_tag}"
+          fi
       - run: python3 -m py_compile scripts/distro.py scripts/versioning.py tests/integration.py tests/memory_integration.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: python3 scripts/distro.py prepare
