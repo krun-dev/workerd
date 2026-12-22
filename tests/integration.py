@@ -67,7 +67,7 @@ def server(budget, name, *, turns=False, trusted=False):
         BINARY, 'serve', 'config.capnp']
     if trusted:
         env['WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE'] = 'test:entry'
-        env['WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT'] = 'Management'
+        env['WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT'] = 'Management, Activity'
     with open(ROOT / f'{name}.log', 'w') as log:
         proc = subprocess.Popen(command, cwd=ROOT,
                                 stdout=log, stderr=log, env=env)
@@ -168,10 +168,10 @@ chunks = f'/chunks?n={max(1, n // 2)}&count=20'
 with server(50, 'turn_default', turns=True):
     record('turn_default', result=request(18872, chunks))
 with server(50, 'turn_enabled', turns=True, trusted=True):
-    record('turn_enabled', trusted=request(18872, chunks), private=request(18873, chunks),
-           default=request(18871, chunks), loop=request(18872, '/loop'),
-           microtasks=request(18872, '/microtasks'), healthy=request(18872),
-           child_ok=request(18872, '/child?n=1&count=1'),
+    record('turn_enabled', trusted=request(18872, chunks), activity=request(18874, chunks),
+           private=request(18873, chunks), default=request(18871, chunks),
+           loop=request(18872, '/loop'), microtasks=request(18872, '/microtasks'),
+           healthy=request(18872), child_ok=request(18872, '/child?n=1&count=1'),
            child=request(18872, chunks.replace('/chunks', '/child')))
 
 
@@ -200,7 +200,8 @@ cases = {case['name']: case for case in results['cases']}
 turns = cases['turn_enabled']
 checks = {
     'turn_requires_opt_in': cases['turn_default']['result'].get('status', 0) >= 500,
-    'turn_resumes_after_io': turns['trusted'].get('status') == 200,
+    'turn_resumes_after_io': turns['trusted'].get('status') == 200 and
+                             turns['activity'].get('status') == 200,
     'turn_other_entries_cumulative': all(turns[k].get('status', 0) >= 500 for k in ('default', 'private')),
     'turn_dynamic_cumulative': turns['child_ok'].get('status') == 200 and turns['child'].get('status', 0) >= 500,
     'turn_still_stops_loops': turns['healthy'].get('status') == 200 and

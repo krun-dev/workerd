@@ -9,6 +9,12 @@ export class Private extends WorkerEntrypoint {
   }
 }
 
+export class Activity extends WorkerEntrypoint {
+  fetch(request) {
+    return worker.fetch(request, this.env);
+  }
+}
+
 export class Management extends WorkerEntrypoint {
   fetch(request) {
     const url = new URL(request.url);

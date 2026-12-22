@@ -20,6 +20,8 @@ const config :W.Config = (
     (name = "trusted", address = "127.0.0.1:18872", http = (),
       service = (name = "test:entry", entrypoint = "Management")),
     (name = "private", address = "127.0.0.1:18873", http = (),
-      service = (name = "test:entry", entrypoint = "Private"))
+      service = (name = "test:entry", entrypoint = "Private")),
+    (name = "activity", address = "127.0.0.1:18874", http = (),
+      service = (name = "test:entry", entrypoint = "Activity"))
   ]
 );

@@ -1,7 +1,16 @@
 diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/server/factory/experimental-cpu-limit.h
+index d67f8f4..d4be055 100644
 --- a/src/workerd/server/factory/experimental-cpu-limit.h
 +++ b/src/workerd/server/factory/experimental-cpu-limit.h
-@@ -176,8 +176,27 @@
+@@ -11,6 +11,7 @@
+ #include <time.h>
+ 
+ #include <kj/thread.h>
++#include <kj/vector.h>
+ 
+ #include <atomic>
+ #include <cstdlib>
+@@ -176,8 +177,27 @@ inline kj::Own<void> enterExperimentalStartupCpu(
    return kj::heap<StartupCpuScope>(lock, result, limit);
  }
  
@@ -29,24 +38,25 @@ diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/s
  class RequestCpuLimiter final: public LimitEnforcer {
   public:
    RequestCpuLimiter(kj::Own<LimitEnforcer> inner, uint64_t limitNs, kj::StringPtr workerName)
-@@ -191,7 +210,15 @@
+@@ -191,7 +211,16 @@ class RequestCpuLimiter final: public LimitEnforcer {
  
    kj::Own<void> enterJs(jsg::Lock& lock, IoContext&) override {
      requireLimitsNotExceeded();
 -    return kj::heap<CpuScope>(budget, lock.v8Isolate, [this]() { reportExceeded(); });
++    auto scope = kj::heap<CpuScope>(budget, lock.v8Isolate, [this]() {
++      reportExceeded();
++      if constexpr (perTurn) turn.leave(budget);
++    });
 +    if constexpr (perTurn) {
 +      // IoContext drains microtasks before leaving this scope. Re-entry cannot
 +      // replenish a running turn. Only the outermost exit returns to the loop.
 +      ++turn.depth;
 +    }
-+    return kj::heap<CpuScope>(budget, lock.v8Isolate, [this]() {
-+      reportExceeded();
-+      if constexpr (perTurn) turn.leave(budget);
-+    });
++    return scope;
    }
    kj::Maybe<EventOutcome> getLimitsExceeded() override {
      if (budget.exceeded.load()) return EventOutcome::EXCEEDED_CPU;
-@@ -209,6 +236,7 @@
+@@ -209,6 +238,7 @@ class RequestCpuLimiter final: public LimitEnforcer {
      if (!budget.exceeded.load()) {
        budget.usedNs = 0;
        reportedNs = 0;
@@ -54,7 +64,7 @@ diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/s
      }
    }
    void newSubrequest(bool inHouse) override {
-@@ -238,6 +266,7 @@
+@@ -238,6 +268,7 @@ class RequestCpuLimiter final: public LimitEnforcer {
    void reportMetrics(RequestObserver& observer) override {
      inner->reportMetrics(observer);
      auto current = budget.usedNs;
@@ -62,7 +72,7 @@ diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/s
      if (current > reportedNs) {
        observer.reportCpuTime(int64_t(current - reportedNs) * kj::NANOSECONDS);
        reportedNs = current;
-@@ -262,6 +291,7 @@
+@@ -262,20 +293,54 @@ class RequestCpuLimiter final: public LimitEnforcer {
    kj::Own<LimitEnforcer> inner;
    CpuBudget budget;
    uint64_t reportedNs = 0;
@@ -70,9 +80,38 @@ diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/s
    kj::String workerName;
    bool reported = false;
    kj::ForkedPromise<void> exceededPromise = nullptr;
-@@ -269,13 +299,17 @@
+   kj::Own<kj::PromiseFulfiller<void>> fulfiller;
  };
  
++inline kj::Vector<kj::String> parseCpuTurnEntrypoints(kj::StringPtr raw) {
++  kj::Vector<kj::String> result;
++  size_t pos = 0;
++  while (pos < raw.size()) {
++    size_t end = pos;
++    while (end < raw.size() && raw[end] != ',') ++end;
++    size_t start = pos;
++    size_t trimEnd = end;
++    while (start < trimEnd && (raw[start] == ' ' || raw[start] == '\t')) ++start;
++    while (trimEnd > start && (raw[trimEnd - 1] == ' ' || raw[trimEnd - 1] == '\t')) --trimEnd;
++    if (trimEnd > start) {
++      result.add(kj::str(raw.slice(start, trimEnd)));
++    }
++    pos = end + 1;
++  }
++  return result;
++}
++
++inline bool matchesCpuTurnEntrypoint(
++    const kj::Vector<kj::String>& allowed, kj::Maybe<kj::StringPtr> entrypointName) {
++  KJ_IF_SOME(name, entrypointName) {
++    if (name.size() == 0) return false;
++    for (const auto& entry : allowed) {
++      if (name == entry.asPtr()) return true;
++    }
++  }
++  return false;
++}
++
  inline kj::Own<LimitEnforcer> wrapExperimentalCpuLimiter(
 -    kj::Own<LimitEnforcer> inner, kj::StringPtr workerName) {
 +    kj::Own<LimitEnforcer> inner, kj::StringPtr workerName, bool perTurn) {
@@ -91,33 +130,35 @@ diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/s
  
  }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
+index 607477e..ff9e26c 100644
 --- a/src/workerd/server/factory/worker-factory-impl.h
 +++ b/src/workerd/server/factory/worker-factory-impl.h
-@@ -197,6 +197,9 @@
+@@ -197,6 +197,9 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
    kj::Vector<kj::Rc<IoChannelFactory::RpcChannel>> rpcChannels;
    kj::Maybe<kj::String> accessBlobHeader;
    bool isDynamic = false;
 +#if __linux__
-+  kj::String cpuTurnEntrypoint;
++  kj::Vector<kj::String> cpuTurnEntrypoints;
 +#endif
  
    kj::Maybe<kj::Own<const Worker>> worker;
    // Held from compilation until `worker_set_ctx_exports()` fills the object in; none for a worker
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
+index 25cd4bc..15e9649 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -1200,7 +1200,9 @@
+@@ -1200,7 +1200,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
    kj::Own<LimitEnforcer> requestLimits =
        kj::refcounted<NullLimitEnforcer>(kj::addRef(*worker.memory));
  #if __linux__
 -  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name);
-+  const bool perTurn = worker.cpuTurnEntrypoint.size() != 0 && actor == kj::none &&
-+      entrypointName.orDefault("") == worker.cpuTurnEntrypoint.asPtr();
++  const bool perTurn = actor == kj::none &&
++      matchesCpuTurnEntrypoint(worker.cpuTurnEntrypoints, entrypointName);
 +  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name, perTurn);
  #endif
    auto memoryObserver = kj::addRef(*observer);
    auto entrypoint = newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
-@@ -1683,6 +1685,18 @@
+@@ -1683,6 +1685,18 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
    auto impl = kj::refcounted<CompiledWorker::Impl>(constFactory, kj::mv(name));
    impl->isDynamic = dynamicSource != kj::none;
    if (impl->isDynamic) impl->memory->enableMetrics();
@@ -129,7 +170,7 @@ diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/
 +    auto entrypoint = std::getenv("WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT");
 +    if (service != nullptr && *service != '\0' && impl->name == kj::StringPtr(service) &&
 +        entrypoint != nullptr && *entrypoint != '\0') {
-+      impl->cpuTurnEntrypoint = kj::str(entrypoint);
++      impl->cpuTurnEntrypoints = parseCpuTurnEntrypoints(entrypoint);
 +    }
 +  }
 +#endif
