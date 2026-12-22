@@ -23,11 +23,13 @@
 
 ## 配置与运行
 
-环境变量对进程中各 Worker 使用相同的预算配置，但分别计量；不是整个进程共用一个 CPU 或内存额度。
+进程中的各 Worker 默认使用相同的预算配置，分别计量。可单独指定一个受信任的静态服务入口，按每轮 JS 执行限制 CPU。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `WORKERD_EXPERIMENTAL_CPU_MS` | `0` | 请求 CPU 预算，单位 ms；`0` 关闭，最大 `3600000`。 |
+| `WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE` | 未设置 | 静态服务名，需与下项同时指定。 |
+| `WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT` | 未设置 | 该服务的具名入口。只匹配完整名称，默认入口、Actor 和动态 Worker 始终按请求累计。 |
 | `WORKERD_EXPERIMENTAL_CPU_METRICS` | `0` | 设置为 `1` 时，在未设置 CPU 预算时也计量请求 CPU 时间；开启 CPU 预算时自动计量。 |
 | `WORKERD_EXPERIMENTAL_STARTUP_CPU_MS` | `1000` | 启动及动态导入 CPU 预算，单位 ms；仅在请求 CPU 预算开启时生效，范围 `1..3600000`。 |
 | `WORKERD_EXPERIMENTAL_CPU_POLL_MS` | `10` | CPU watchdog 检查间隔，单位 ms，范围 `1..100`；实际中断时间可能超过预算。 |
@@ -43,6 +45,19 @@ WORKERD_EXPERIMENTAL_MEMORY_MB=128 \
 WORKERD_EXPERIMENTAL_MEMORY_DRAIN_MS=5000 \
 ./workerd serve config.capnp
 ```
+
+例如，给平台的管理入口按每轮 JS 执行分配 200 ms，同时给业务请求分配累计 200 ms 的预算。
+
+```sh
+WORKERD_EXPERIMENTAL_CPU_MS=200 \
+WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE=entry \
+WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT=Management \
+./workerd serve config.capnp
+```
+
+受信任入口返回事件循环后，下次进入 JS 时重新获得预算。同步调用、嵌套进入和本轮微任务共用额度，
+单纯 `await Promise.resolve()` 不会重置预算。CPU 指标仍累计所有轮次。该策略允许通过定时器等多次唤醒的任务
+累计消耗超过单次请求的额度，仅适合平台管理代码。未指定上述两项时，所有入口保留按请求累计的行为。
 
 CPU 超限中断当前执行，不自动重建整个 isolate。内存超限则淘汰旧 isolate；强制终止时，尚未发送响应头的 HTTP 请求返回 `503`，已开始的流式响应和 WebSocket 只能中断连接。
 

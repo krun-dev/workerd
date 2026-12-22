@@ -4,3 +4,4 @@
 0004-loader-memory-metrics.patch
 0005-overlap-loader-memory-retirement.patch
 0006-update-v8-15.8.62.112.patch
+0007-trusted-entrypoint-cpu-turns.patch
