@@ -29,7 +29,7 @@
 | --- | --- | --- |
 | `WORKERD_EXPERIMENTAL_CPU_MS` | `0` | 请求 CPU 预算，单位 ms；`0` 关闭，最大 `3600000`。 |
 | `WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE` | 未设置 | 静态服务名，需与下项同时指定。 |
-| `WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT` | 未设置 | 该服务的具名入口。只匹配完整名称，默认入口、Actor 和动态 Worker 始终按请求累计。 |
+| `WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT` | 未设置 | 该服务的具名入口，支持逗号分隔多个名称（自动忽略首尾空白与空项）。只匹配完整名称，默认入口、Actor 和动态 Worker 始终按请求累计。 |
 | `WORKERD_EXPERIMENTAL_CPU_METRICS` | `0` | 设置为 `1` 时，在未设置 CPU 预算时也计量请求 CPU 时间；开启 CPU 预算时自动计量。 |
 | `WORKERD_EXPERIMENTAL_STARTUP_CPU_MS` | `1000` | 启动及动态导入 CPU 预算，单位 ms；仅在请求 CPU 预算开启时生效，范围 `1..3600000`。 |
 | `WORKERD_EXPERIMENTAL_CPU_POLL_MS` | `10` | CPU watchdog 检查间隔，单位 ms，范围 `1..100`；实际中断时间可能超过预算。 |
@@ -51,7 +51,7 @@ WORKERD_EXPERIMENTAL_MEMORY_DRAIN_MS=5000 \
 ```sh
 WORKERD_EXPERIMENTAL_CPU_MS=200 \
 WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE=entry \
-WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT=Management \
+WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT=Management,Private,IsolateActivity \
 ./workerd serve config.capnp
 ```
 
