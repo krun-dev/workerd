@@ -1,5 +1,5 @@
 diff --git a/src/workerd/api/worker-loader.c++ b/src/workerd/api/worker-loader.c++
-index f1da13658..d9ef6e4f1 100644
+index f1da13658f37a667ee5ffc5330635ab91403c3a7..d9ef6e4f1bbcb928df3185edd2255a1530a8d267 100644
 --- a/src/workerd/api/worker-loader.c++
 +++ b/src/workerd/api/worker-loader.c++
 @@ -122,6 +122,13 @@ jsg::Ref<WorkerStub> WorkerLoader::load(jsg::Lock& js, WorkerCode code) {
@@ -17,7 +17,7 @@ index f1da13658..d9ef6e4f1 100644
      IoContext& ioctx,
      CompatibilityDateValidation compatDateValidation,
 diff --git a/src/workerd/api/worker-loader.h b/src/workerd/api/worker-loader.h
-index 641833826..e3a53f8b3 100644
+index 6418338267d72cb328efdcd0814495bd9e7a3f3a..e3a53f8b367b0442555a49413a5a42ba7f7b883a 100644
 --- a/src/workerd/api/worker-loader.h
 +++ b/src/workerd/api/worker-loader.h
 @@ -140,12 +140,22 @@ class WorkerLoader: public jsg::Object {
@@ -53,7 +53,7 @@ index 641833826..e3a53f8b3 100644
  
  }  // namespace workerd::api
 diff --git a/src/workerd/io/io-channels.h b/src/workerd/io/io-channels.h
-index 8ba00c41a..f0c5fd142 100644
+index 8ba00c41a3ab7fa4b094c46a10736cb3fdb61142..f0c5fd1424cab0ceadafb50de6be191d497a17c9 100644
 --- a/src/workerd/io/io-channels.h
 +++ b/src/workerd/io/io-channels.h
 @@ -108,6 +108,11 @@ class TimerChannel {
@@ -79,8 +79,148 @@ index 8ba00c41a..f0c5fd142 100644
    // Get the network for connecting to workerd debug ports.
    // This is used by the workerdDebugPort binding to connect to remote workerd instances.
    virtual kj::Network& getWorkerdDebugPortNetwork() {
+diff --git a/src/workerd/io/observer.h b/src/workerd/io/observer.h
+index bf8ad8e158e0a54e3cdf8a83947546b71d087be2..5ef03e6ba936821600d50035b48c528cd1b7c610 100644
+--- a/src/workerd/io/observer.h
++++ b/src/workerd/io/observer.h
+@@ -144,6 +144,10 @@ class RequestObserver: public kj::Refcounted {
+   // may still be in progress.
+   virtual void jsDone() {}
+ 
++  // CPU time attributed to this request since the previous report. Implementations may receive
++  // multiple deltas when execution switches between requests sharing an IoContext.
++  virtual void reportCpuTime(kj::Duration time) {}
++
+   // Called to indicate this was a prewarm request. Normal request metrics won't be logged, but
+   // the prewarm metric will be incremented.
+   virtual void setIsPrewarm() {}
+diff --git a/src/workerd/io/trace-stream.c++ b/src/workerd/io/trace-stream.c++
+index fc8861560fb6bb169901f0694ac1b9c2150ca58c..29928ad77c0c6fa4afb78eb66c6839a6cd6015e6 100644
+--- a/src/workerd/io/trace-stream.c++
++++ b/src/workerd/io/trace-stream.c++
+@@ -505,7 +505,7 @@ jsg::JsValue ToJs(jsg::Lock& js, const Outcome& outcome, StringCache& cache) {
+   obj.set(js, TYPE_STR, cache.get(js, OUTCOME_STR));
+   obj.set(js, OUTCOME_STR, ToJs(js, outcome.outcome, cache));
+ 
+-  double cpuTime = outcome.cpuTime / kj::MILLISECONDS;
++  double cpuTime = double(outcome.cpuTime / kj::NANOSECONDS) / 1000000.0;
+   double wallTime = outcome.wallTime / kj::MILLISECONDS;
+ 
+   obj.set(js, CPUTIME_STR, js.num(cpuTime));
+diff --git a/src/workerd/io/trace.c++ b/src/workerd/io/trace.c++
+index d93fa230ee5e2b9d6708bc0c98a95defda68ce02..a2a7f8aceaf1f6e2c68466f43416a6543f3a7e51 100644
+--- a/src/workerd/io/trace.c++
++++ b/src/workerd/io/trace.c++
+@@ -1977,12 +1977,15 @@ Outcome::Outcome(EventOutcome outcome, kj::Duration cpuTime, kj::Duration wallTi
+ 
+ Outcome::Outcome(rpc::Trace::Outcome::Reader reader)
+     : outcome(reader.getOutcome()),
+-      cpuTime(reader.getCpuTime() * kj::MILLISECONDS),
++      cpuTime(reader.getCpuTimeNanos() != 0
++              ? reader.getCpuTimeNanos() * kj::NANOSECONDS
++              : reader.getCpuTime() * kj::MILLISECONDS),
+       wallTime(reader.getWallTime() * kj::MILLISECONDS) {}
+ 
+ void Outcome::copyTo(rpc::Trace::Outcome::Builder builder) const {
+   builder.setOutcome(outcome);
+   builder.setCpuTime(cpuTime / kj::MILLISECONDS);
++  builder.setCpuTimeNanos(cpuTime / kj::NANOSECONDS);
+   builder.setWallTime(wallTime / kj::MILLISECONDS);
+ }
+ 
+diff --git a/src/workerd/io/worker-interface.capnp b/src/workerd/io/worker-interface.capnp
+index 9d0658a897ceb9637330d628e4847e58fc656845..ddf56020fff5e4ca0f9d89b0b86a0caf0a795007 100644
+--- a/src/workerd/io/worker-interface.capnp
++++ b/src/workerd/io/worker-interface.capnp
+@@ -393,6 +393,8 @@ struct Trace @0x8e8d911203762d34 {
+     outcome @0 :EventOutcome;
+     cpuTime @1 :UInt64;
+     wallTime @2 :UInt64;
++    cpuTimeNanos @3 :UInt64;
++    # High-resolution CPU time. cpuTime remains milliseconds for older readers.
+   }
+ 
+   struct TailEvent {
+diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/server/factory/experimental-cpu-limit.h
+index 6a8f3f6b2bdd60e24cdbeaffac042c98a42dd705..d4be0556c5d9c5b848691bd80d138fed346148c7 100644
+--- a/src/workerd/server/factory/experimental-cpu-limit.h
++++ b/src/workerd/server/factory/experimental-cpu-limit.h
+@@ -3,6 +3,7 @@
+ 
+ #if __linux__
+ #include <workerd/io/limit-enforcer.h>
++#include <workerd/io/observer.h>
+ #include <workerd/jsg/jsg.h>
+ #include <workerd/util/exception.h>
+ 
+@@ -183,10 +184,12 @@ struct CpuTurnState {};
+ 
+ template <>
+ struct CpuTurnState<true> {
++  uint64_t completedNs = 0;
+   uint32_t depth = 0;
+ 
+   void leave(CpuBudget& budget) {
+     if (--depth == 0 && !budget.exceeded.load()) {
++      completedNs += budget.usedNs;
+       budget.usedNs = 0;
+     }
+   }
+@@ -232,7 +235,11 @@ class RequestCpuLimiter final: public LimitEnforcer {
+   }
+   void topUpActor() override {
+     inner->topUpActor();
+-    if (!budget.exceeded.load()) budget.usedNs = 0;
++    if (!budget.exceeded.load()) {
++      budget.usedNs = 0;
++      reportedNs = 0;
++      if constexpr (perTurn) turn.completedNs = 0;
++    }
+   }
+   void newSubrequest(bool inHouse) override {
+     inner->newSubrequest(inHouse);
+@@ -260,6 +267,12 @@ class RequestCpuLimiter final: public LimitEnforcer {
+   }
+   void reportMetrics(RequestObserver& observer) override {
+     inner->reportMetrics(observer);
++    auto current = budget.usedNs;
++    if constexpr (perTurn) current += turn.completedNs;
++    if (current > reportedNs) {
++      observer.reportCpuTime(int64_t(current - reportedNs) * kj::NANOSECONDS);
++      reportedNs = current;
++    }
+   }
+   kj::Duration consumeTimeElapsedForPeriodicLogging() override {
+     return 0 * kj::SECONDS;
+@@ -279,6 +292,7 @@ class RequestCpuLimiter final: public LimitEnforcer {
+ 
+   kj::Own<LimitEnforcer> inner;
+   CpuBudget budget;
++  uint64_t reportedNs = 0;
+   [[no_unique_address]] CpuTurnState<perTurn> turn;
+   kj::String workerName;
+   bool reported = false;
+@@ -318,9 +332,15 @@ inline bool matchesCpuTurnEntrypoint(
+ inline kj::Own<LimitEnforcer> wrapExperimentalCpuLimiter(
+     kj::Own<LimitEnforcer> inner, kj::StringPtr workerName, bool perTurn) {
+   auto limit = experimentalCpuBudgetNs("WORKERD_EXPERIMENTAL_CPU_MS");
+-  if (limit == 0) return inner;
+-  if (perTurn) return kj::heap<RequestCpuLimiter<true>>(kj::mv(inner), limit, workerName);
+-  return kj::heap<RequestCpuLimiter<false>>(kj::mv(inner), limit, workerName);
++  const auto* metrics = std::getenv("WORKERD_EXPERIMENTAL_CPU_METRICS");
++  if (limit == 0 && (metrics == nullptr || kj::StringPtr(metrics) != "1"_kj)) return inner;
++  // Measurements are useful independently of enforcement. The maximum budget disables termination
++  // while preserving the same per-request accounting when the CPU limit is off.
++  if (perTurn && limit != 0) {
++    return kj::heap<RequestCpuLimiter<true>>(kj::mv(inner), limit, workerName);
++  }
++  return kj::heap<RequestCpuLimiter<false>>(
++      kj::mv(inner), limit == 0 ? UINT64_MAX : limit, workerName);
+ }
+ 
+ }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/experimental-memory-limit.h b/src/workerd/server/factory/experimental-memory-limit.h
-index 32c79e0b8..b12f7f08f 100644
+index 32c79e0b8d6b56a1ecca114766706f489dad1ab9..b12f7f08f4cffea0a754bdf487901691eb2ebcc6 100644
 --- a/src/workerd/server/factory/experimental-memory-limit.h
 +++ b/src/workerd/server/factory/experimental-memory-limit.h
 @@ -69,6 +69,16 @@ class ExperimentalMemoryBudget final: public kj::Refcounted {
@@ -142,7 +282,7 @@ index 32c79e0b8..b12f7f08f 100644
    uint64_t graceMs = 5000;
    uint requests = 0;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 7e399eecd..3a6668629 100644
+index 0c1aec97a11953de1564e714170a62442c03f453..df6ef88d2cea487365fa4a6cf19396a77f8ca890 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
 @@ -373,7 +373,7 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
@@ -154,7 +294,35 @@ index 7e399eecd..3a6668629 100644
        return kj::heap<MemoryStartupScope>(*memory, js, result, kj::mv(inner));
      }
      return inner;
-@@ -1004,6 +1004,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
+@@ -487,7 +487,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+       KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
+         t->recordTimestamp(ioContext.now());
+       }
+-      t->setOutcome(outcome, 0 * kj::MILLISECONDS, 0 * kj::MILLISECONDS);
++      t->setOutcome(outcome, cpuTime, 0 * kj::MILLISECONDS);
+     }
+   }
+ 
+@@ -506,6 +506,10 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+     }
+   }
+ 
++  void reportCpuTime(kj::Duration delta) override {
++    cpuTime += delta;
++  }
++
+   void reportCanceled() override {
+     if (outcome == EventOutcome::OK) {
+       outcome = EventOutcome::CANCELED;
+@@ -561,6 +565,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+   kj::Maybe<kj::Rc<WorkerTracer>> tracer;
+   kj::Maybe<WorkerInterface&> inner;
+   EventOutcome outcome = EventOutcome::OK;
++  kj::Duration cpuTime = 0 * kj::NANOSECONDS;
+ 
+   // Reports the promise's failure, if any, before propagating it.
+   template <typename T>
+@@ -999,6 +1004,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
          loaderChannel, nameStr, kj::heap<DynamicSource>(kj::mv(fetchSource))));
    }
  
@@ -173,7 +341,7 @@ index 7e399eecd..3a6668629 100644
    kj::Network& getWorkerdDebugPortNetwork() override {
      requireDebugPort();
      return worker->factory.getImpl().network;
-@@ -1949,6 +1961,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1957,6 +1974,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
  
    if (lazy == kj::none) {
      impl->memory = kj::refcounted<ExperimentalMemoryBudget>(impl->name);
@@ -181,7 +349,7 @@ index 7e399eecd..3a6668629 100644
      KJ_REQUIRE(!impl->memory->enabled() || spec.memory_limit_mb == 0,
          "Do not combine limits.memoryMb with WORKERD_EXPERIMENTAL_MEMORY_MB");
    }
-@@ -2445,6 +2458,11 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
+@@ -2453,6 +2471,11 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
    return worker.getImpl().memory.get() != nullptr && worker.getImpl().memory->enabled();
  }
  
@@ -194,7 +362,7 @@ index 7e399eecd..3a6668629 100644
    return worker.getImpl().memory.get() != nullptr && worker.getImpl().memory->isRetiring();
  }
 diff --git a/src/workerd/server/factory/worker-factory.h b/src/workerd/server/factory/worker-factory.h
-index 713798a4a..d3646b596 100644
+index 713798a4ad3076561a66d68ae4dcc1c9f8220da4..d3646b5966738854e46f7f405ff8552693248324 100644
 --- a/src/workerd/server/factory/worker-factory.h
 +++ b/src/workerd/server/factory/worker-factory.h
 @@ -306,6 +306,7 @@ bool worker_is_idle(const CompiledWorker& worker);
@@ -206,7 +374,7 @@ index 713798a4a..d3646b596 100644
  void worker_memory_start_serving(const CompiledWorker& worker);
  kj::Promise<void> worker_memory_retire(const CompiledWorker& worker);
 diff --git a/src/workerd/server/server/bridge.rs b/src/workerd/server/server/bridge.rs
-index 46ad7a05b..3c827a455 100644
+index 46ad7a05b0ff05d1b7c7dee583d99792238adf66..3c827a45523cfbae48e045195a26f6f7ad935a0e 100644
 --- a/src/workerd/server/server/bridge.rs
 +++ b/src/workerd/server/server/bridge.rs
 @@ -145,6 +145,11 @@ pub mod ffi {
@@ -241,26 +409,28 @@ index 46ad7a05b..3c827a455 100644
          fn has_debug_port(self: &ChannelFactory) -> bool;
  
 diff --git a/src/workerd/server/server/loader.rs b/src/workerd/server/server/loader.rs
-index 5ecdf53bb..59c47a234 100644
+index e1fb71cc1d04d08f54b2ba19d20ed164091a881b..a8176a8616d6a766ad7c916701c53f8cd2610dfa 100644
 --- a/src/workerd/server/server/loader.rs
 +++ b/src/workerd/server/server/loader.rs
-@@ -156,6 +156,25 @@ impl WorkerLoaderNamespace {
-             stub.unlink();
+@@ -211,6 +211,27 @@ impl WorkerLoaderNamespace {
+             }
          }
      }
 +
 +    /// Samples belong only to successfully started, named workers in this namespace.
-+    /// This does not poll startup futures, hold stubs, or run code in the target isolates.
++    /// Include the old generations until they finish retiring.
 +    pub(crate) fn memory_usage(&self) -> Vec<ffi::LoaderMemorySample> {
 +        self.isolates
 +            .borrow()
 +            .iter()
-+            .filter_map(|(id, (_, stub))| {
-+                let Some(Ok(service)) = stub.startup.peek() else {
-+                    return None;
-+                };
-+                let bytes = service.sampled_memory_bytes();
-+                (!stub.unlinked.get() && bytes != 0).then(|| ffi::LoaderMemorySample {
++            .filter_map(|(id, workers)| {
++                let bytes = workers
++                    .stubs()
++                    .filter(|stub| !stub.unlinked.get())
++                    .filter_map(|stub| stub.startup.peek()?.as_ref().ok())
++                    .map(|service| service.sampled_memory_bytes())
++                    .sum();
++                (bytes != 0).then(|| ffi::LoaderMemorySample {
 +                    id: id.clone(),
 +                    bytes,
 +                })
@@ -271,10 +441,10 @@ index 5ecdf53bb..59c47a234 100644
  
  /// A loaded dynamic worker. The runtime's `WorkerStubChannel`.
 diff --git a/src/workerd/server/server/worker.rs b/src/workerd/server/server/worker.rs
-index 06fc05dc8..2b5b29485 100644
+index 309205911066dba75af396328344f093cbb7231e..ba3f5022efb83c5005d2d0f88ef44c1027a1d803 100644
 --- a/src/workerd/server/server/worker.rs
 +++ b/src/workerd/server/server/worker.rs
-@@ -1134,6 +1134,11 @@ impl WorkerService {
+@@ -1136,6 +1136,11 @@ impl WorkerService {
                  .is_some_and(|config| config.lazy)
      }
  
@@ -286,7 +456,7 @@ index 06fc05dc8..2b5b29485 100644
      /// Returns the live compiled isolate without mutating LRU order.
      fn current_compiled(&self) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
          match &*self.worker.borrow() {
-@@ -2191,6 +2196,18 @@ impl ChannelFactory {
+@@ -2206,6 +2211,18 @@ impl ChannelFactory {
      pub(crate) fn has_debug_port(&self) -> bool {
          self.0.has_debug_port
      }

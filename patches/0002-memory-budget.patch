@@ -1,5 +1,5 @@
 diff --git a/src/workerd/server/factory/BUILD.bazel b/src/workerd/server/factory/BUILD.bazel
-index 8167ae4b4..a4bb4532e 100644
+index 8167ae4b453c7ae556a4b27da1e8e7e51c5e53e8..a4bb4532e414de77dc752824524e8d7f3df5425f 100644
 --- a/src/workerd/server/factory/BUILD.bazel
 +++ b/src/workerd/server/factory/BUILD.bazel
 @@ -39,6 +39,7 @@ wd_cc_library(
@@ -12,7 +12,7 @@ index 8167ae4b4..a4bb4532e 100644
          "worker-factory-actor.c++",
 diff --git a/src/workerd/server/factory/experimental-memory-limit.h b/src/workerd/server/factory/experimental-memory-limit.h
 new file mode 100644
-index 000000000..32c79e0b8
+index 0000000000000000000000000000000000000000..32c79e0b8d6b56a1ecca114766706f489dad1ab9
 --- /dev/null
 +++ b/src/workerd/server/factory/experimental-memory-limit.h
 @@ -0,0 +1,430 @@
@@ -447,7 +447,7 @@ index 000000000..32c79e0b8
 +
 +}  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
-index 834b9832e..0c1d232eb 100644
+index a28153508e52de5f20c20d5da02a966c6350dd83..fb45fd63ff4d817263fc87af8f6520f909913068 100644
 --- a/src/workerd/server/factory/worker-factory-impl.h
 +++ b/src/workerd/server/factory/worker-factory-impl.h
 @@ -157,9 +157,16 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
@@ -474,9 +474,9 @@ index 834b9832e..0c1d232eb 100644
 +  // Only eager programs may own the event-loop-local retirement state.
 +  kj::Own<ExperimentalMemoryBudget> memory;
    bool isDynamic = false;
- 
-   kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
-@@ -214,6 +223,7 @@ class CompiledWorker::Impl final: public kj::Refcounted,
+ #if __linux__
+   kj::Vector<kj::String> cpuTurnEntrypoints;
+@@ -217,6 +226,7 @@ class CompiledWorker::Impl final: public kj::Refcounted,
                                    public WorkerProgram,
                                    private kj::TaskSet::ErrorHandler {
   public:
@@ -485,7 +485,7 @@ index 834b9832e..0c1d232eb 100644
  
    const WorkerFactory& factory;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index bdc3257bd..e4de1c566 100644
+index 4eb7d85c290be6d8f66e5cf032ceacd015ee6d7a..0c1aec97a11953de1564e714170a62442c03f453 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
 @@ -4,6 +4,7 @@
@@ -547,9 +547,9 @@ index bdc3257bd..e4de1c566 100644
      return inner;
    }
  };
-@@ -1255,12 +1286,16 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
- #if __linux__
-   limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name);
+@@ -1257,12 +1288,16 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
+       matchesCpuTurnEntrypoint(worker.cpuTurnEntrypoints, entrypointName);
+   limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name, perTurn);
  #endif
 -  return newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
 +  auto memoryObserver = kj::addRef(*observer);
@@ -565,7 +565,7 @@ index bdc3257bd..e4de1c566 100644
  }
  
  }  // namespace
-@@ -1551,6 +1586,14 @@ kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rus
+@@ -1553,6 +1588,14 @@ kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rus
  // =======================================================================================
  // CompiledWorker
  
@@ -580,7 +580,7 @@ index bdc3257bd..e4de1c566 100644
  CompiledWorker::Impl::Impl(const WorkerFactory& factory, WorkerProgram&& program)
      : WorkerProgram(kj::mv(program)),
        factory(factory),
-@@ -1795,6 +1838,9 @@ enum class CompileMode { EAGER, LAZY };
+@@ -1797,6 +1840,9 @@ enum class CompileMode { EAGER, LAZY };
  bool isLazyEligible(const WorkerFactory::Options& options,
      const WorkerProgram& program,
      kj::Maybe<kj::StringPtr> moduleFallback) {
@@ -590,7 +590,7 @@ index bdc3257bd..e4de1c566 100644
    // A module fallback can block on a network service, and snapshot creation writes to disk on
    // startup. Neither belongs on a stoppable compiler thread. The snapshot creation check is
    // defense-in-depth alongside `check_multithread()`, which refuses those flags under
-@@ -1896,6 +1942,11 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1909,6 +1955,11 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
    auto& bundledProcess = prepared.bundledProcess;
    bool lazyEligible = prepared.lazyEligible;
  
@@ -602,7 +602,7 @@ index bdc3257bd..e4de1c566 100644
    kj::Maybe<size_t> heapLimit;
    if (spec.memory_limit_mb > 0) {
      heapLimit = static_cast<size_t>(spec.memory_limit_mb) << 20;
-@@ -1955,7 +2006,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1968,7 +2019,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
                           kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
                           kj::Own<kj::CrossThreadPromiseFulfiller<void>> fulfiller = {}) {
      auto isolateObserver = newIsolateObserver(options);
@@ -611,7 +611,7 @@ index bdc3257bd..e4de1c566 100644
      kj::Maybe<GuardedIsolateObserver&> guardedObserver;
      KJ_IF_SOME(lazyInput, lazy) {
        limitEnforcer = kj::refcounted<BudgetIsolateLimits>(
-@@ -1968,6 +2019,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1981,6 +2032,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
        limitEnforcer =
            kj::refcounted<BudgetIsolateLimits>(heapLimit, kj::mv(fulfiller));
      }
@@ -619,7 +619,7 @@ index bdc3257bd..e4de1c566 100644
      auto& enforcer = *limitEnforcer;
      auto listeners = KJ_MAP(listener, spec.inbound_listeners) {
        return Worker::Api::InboundListener{
-@@ -2012,7 +2064,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -2025,7 +2077,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
    kj::Maybe<jsg::SnapshotConfig> snapshotConfig;
    // Not with a module fallback service either: the zygote has none, so a top level that tolerates
    // a failed import (`try { await import(x) } catch {}`) would bake the failure in.
@@ -629,7 +629,7 @@ index bdc3257bd..e4de1c566 100644
        !inspectorConfigured && moduleFallback == kj::none &&
        supportsStartupSnapshot(impl->name, featureFlags, workerSource, envGlobals)) {
      // The zygote reports into a reporter of its own: its failures must never surface as the
-@@ -2158,6 +2211,9 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -2171,6 +2224,9 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
      .lazy_eligible = lazyEligible && errorReporter.errors.empty(),
      .main_module_url = toRustString(mainModuleUrl),
    };
@@ -639,7 +639,7 @@ index bdc3257bd..e4de1c566 100644
    impl->worker = kj::mv(worker);
    return kj::mv(impl);
  }
-@@ -2380,6 +2436,39 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
+@@ -2393,6 +2449,39 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
    return kj::mv(program);
  }
  
@@ -680,7 +680,7 @@ index bdc3257bd..e4de1c566 100644
    auto& impl = worker.getImpl();
    impl.terminationWatcher = kj::none;
 diff --git a/src/workerd/server/factory/worker-factory.h b/src/workerd/server/factory/worker-factory.h
-index 764c9903d..713798a4a 100644
+index 764c9903dcdd6a081afd8f422f2757cc1cb355c9..713798a4ad3076561a66d68ae4dcc1c9f8220da4 100644
 --- a/src/workerd/server/factory/worker-factory.h
 +++ b/src/workerd/server/factory/worker-factory.h
 @@ -305,6 +305,10 @@ bool worker_is_condemned(const CompiledWorker& worker);
@@ -695,7 +695,7 @@ index 764c9903d..713798a4a 100644
      kj::Maybe<::rust::Str> entrypoint,
      kj::Maybe<kj::Own<Frankenvalue>> props,
 diff --git a/src/workerd/server/server/bridge.rs b/src/workerd/server/server/bridge.rs
-index 314a79050..46ad7a05b 100644
+index 314a790506635ded9b937592f016471afaf6bd71..46ad7a05b0ff05d1b7c7dee583d99792238adf66 100644
 --- a/src/workerd/server/server/bridge.rs
 +++ b/src/workerd/server/server/bridge.rs
 @@ -654,6 +654,10 @@ pub mod ffi {
@@ -709,8 +709,270 @@ index 314a79050..46ad7a05b 100644
          /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
          fn worker_is_condemned(worker: &CompiledWorker) -> bool;
          /// Whether this worker has no requests, actors, waitUntil tasks, or other runtime handles
+diff --git a/src/workerd/server/server/loader.rs b/src/workerd/server/server/loader.rs
+index 5ecdf53bbb251bd1256d951fe03ac26ee8c3ff78..e1fb71cc1d04d08f54b2ba19d20ed164091a881b 100644
+--- a/src/workerd/server/server/loader.rs
++++ b/src/workerd/server/server/loader.rs
+@@ -19,6 +19,7 @@ use std::rc::Weak;
+ use futures::FutureExt;
+ use futures::future::LocalBoxFuture;
+ use futures::future::Shared;
++use futures::future::select_ok;
+ use kj_rs::KjMaybe;
+ use kj_rs::KjOwn;
+ use worker::Interface;
+@@ -40,6 +41,7 @@ use crate::channels::WorkerInterface;
+ use crate::channels::attach;
+ use crate::config::Factory;
+ use crate::config::Server;
++use crate::worker::MemoryRetirement;
+ use crate::worker::WorkerService;
+ 
+ /// One `workerLoader` namespace. Bindings with the same `id` share a namespace, so a worker
+@@ -48,11 +50,29 @@ pub struct WorkerLoaderNamespace {
+     server: Weak<Server>,
+     name: String,
+     memory_limit_mb: u32,
+-    next_id: Cell<u64>,
+-    /// The named workers, keyed by name and paired with a monotonic instance id so a deferred
+-    /// abort from a condemned stub never evicts a newer replacement. Unnamed workers are owned by
+-    /// their JS handles alone.
+-    isolates: RefCell<HashMap<String, (u64, Rc<WorkerStub>)>>,
++    /// Unnamed workers are owned by their JS handles alone.
++    isolates: RefCell<HashMap<String, NamedWorkers>>,
++}
++
++#[derive(Default)]
++struct NamedWorkers {
++    current: Option<Rc<WorkerStub>>,
++    // Keep retired stubs until native retirement completes. Dropping a stub can unlink its
++    // worker even while it still has background work (such as waitUntil) to finish.
++    draining: Vec<DrainingWorker>,
++}
++
++struct DrainingWorker {
++    stub: Rc<WorkerStub>,
++    retirement: MemoryRetirement,
++}
++
++impl NamedWorkers {
++    fn stubs(&self) -> impl Iterator<Item = &Rc<WorkerStub>> {
++        self.current
++            .iter()
++            .chain(self.draining.iter().map(|old| &old.stub))
++    }
+ }
+ 
+ impl WorkerLoaderNamespace {
+@@ -63,7 +83,6 @@ impl WorkerLoaderNamespace {
+             server,
+             name,
+             memory_limit_mb,
+-            next_id: Cell::new(0),
+             isolates: RefCell::new(HashMap::new()),
+         })
+     }
+@@ -87,40 +106,45 @@ impl WorkerLoaderNamespace {
+         // An isolate's name is never keyed on nor shown to the app; it is for error logs.
+         let stub = match name {
+             Some(name) => {
+-                let existing = self
+-                    .isolates
+-                    .borrow()
+-                    .get(name)
+-                    .map(|(_, stub)| Rc::clone(stub));
+-                if let Some(stub) = existing {
+-                    if !stub.is_condemned() {
+-                        return Ok(stub);
++                let retirement = {
++                    let isolates = self.isolates.borrow();
++                    if let Some(current) = isolates
++                        .get(name)
++                        .and_then(|workers| workers.current.as_ref())
++                    {
++                        let retirement = current.memory_retirement();
++                        if retirement.is_none() && !current.is_condemned() {
++                            return Ok(Rc::clone(current));
++                        }
++                        retirement
++                    } else {
++                        None
+                     }
+-                    self.isolates.borrow_mut().remove(name);
++                };
++                let mut isolates = self.isolates.borrow_mut();
++                let workers = isolates.entry(name.to_owned()).or_default();
++                if let Some((stub, retirement)) = workers.current.take().zip(retirement) {
++                    workers.draining.push(DrainingWorker { stub, retirement });
+                 }
+-                let id = self.next_id.get();
+-                self.next_id.set(id + 1);
+-                let namespace = Rc::downgrade(self);
+-                let key = name.to_owned();
+-                let on_abort: Box<dyn Fn()> = Box::new(move || {
+-                    if let Some(namespace) = namespace.upgrade() {
+-                        let mut isolates = namespace.isolates.borrow_mut();
+-                        if isolates.get(&key).is_some_and(|(cur, _)| *cur == id) {
+-                            isolates.remove(&key);
+-                        }
++
++                // If both generations hit the limit, queue one shared replacement startup.
++                // Its code is fetched only after a slot is free.
++                let startup_after = match workers.draining.as_slice() {
++                    [first, second, ..] => {
++                        Some([first.retirement.clone(), second.retirement.clone()])
+                     }
+-                });
++                    _ => None,
++                };
+                 let stub = WorkerStub::new(
+                     Rc::clone(factory),
+                     Weak::clone(&self.server),
+                     format!("{}:{name}", self.name),
+                     source,
+                     self.memory_limit_mb,
+-                    Some(on_abort),
++                    Some((self, name)),
++                    startup_after,
+                 );
+-                self.isolates
+-                    .borrow_mut()
+-                    .insert(name.to_owned(), (id, Rc::clone(&stub)));
++                workers.current = Some(Rc::clone(&stub));
+                 stub
+             }
+             None => WorkerStub::new(
+@@ -134,6 +158,7 @@ impl WorkerLoaderNamespace {
+                 source,
+                 self.memory_limit_mb,
+                 None,
++                None,
+             ),
+         };
+ 
+@@ -150,10 +175,40 @@ impl WorkerLoaderNamespace {
+         Ok(stub)
+     }
+ 
++    fn remove_generation(&self, name: &str, stub: &Weak<WorkerStub>) {
++        // An explicit abort during a drain must keep the generation alive. The retirement
++        // task calls us again after removing the compiled isolate.
++        if stub
++            .upgrade()
++            .is_some_and(|stub| stub.memory_retirement().is_some())
++        {
++            return;
++        }
++        let mut isolates = self.isolates.borrow_mut();
++        let Some(workers) = isolates.get_mut(name) else {
++            return;
++        };
++        if workers
++            .current
++            .as_ref()
++            .is_some_and(|current| std::ptr::eq(stub.as_ptr(), Rc::as_ptr(current)))
++        {
++            workers.current.take();
++        }
++        workers
++            .draining
++            .retain(|old| !std::ptr::eq(stub.as_ptr(), Rc::as_ptr(&old.stub)));
++        if workers.current.is_none() && workers.draining.is_empty() {
++            isolates.remove(name);
++        }
++    }
++
+     /// Drops every loaded worker's links, as the server does its own at teardown.
+     pub fn unlink(&self) {
+-        for (_, stub) in self.isolates.borrow().values() {
+-            stub.unlink();
++        for workers in self.isolates.borrow().values() {
++            for stub in workers.stubs() {
++                stub.unlink();
++            }
+         }
+     }
+ }
+@@ -167,42 +222,53 @@ pub struct WorkerStub {
+ }
+ 
+ impl WorkerStub {
+-    /// `on_abort` runs (once) when the worker aborts its isolate; a named stub uses it to leave
+-    /// its namespace. The stub's startup compiles the worker from its source (which the factory
+-    /// fetches) and links it.
+     fn new(
+         factory: Rc<Factory>,
+         server: Weak<Server>,
+         isolate_name: String,
+         source: KjOwn<DynamicSource>,
+         memory_limit_mb: u32,
+-        on_abort: Option<Box<dyn Fn()>>,
++        named: Option<(&Rc<WorkerLoaderNamespace>, &str)>,
++        startup_after: Option<[MemoryRetirement; 2]>,
+     ) -> Rc<Self> {
+-        let fired = Cell::new(false);
+-        let abort_isolate: Box<dyn Fn()> = Box::new(move || {
+-            if fired.replace(true) {
+-                return;
++        Rc::new_cyclic(move |stub| {
++            let named = named.map(|(namespace, key)| (Rc::downgrade(namespace), key.to_owned()));
++            let stub = Weak::clone(stub);
++            let on_exit = Box::new(move || {
++                if let Some((namespace, key)) = &named
++                    && let Some(namespace) = namespace.upgrade()
++                {
++                    namespace.remove_generation(key, &stub);
++                }
++            });
++            let startup = async move {
++                if let Some(retiring) = startup_after {
++                    select_ok(retiring).await?;
++                }
++                WorkerService::new_dynamic(
++                    factory,
++                    isolate_name,
++                    source,
++                    memory_limit_mb,
++                    server,
++                    on_exit,
++                )
++                .await
+             }
+-            if let Some(on_abort) = &on_abort {
+-                on_abort();
++            .boxed_local()
++            .shared();
++            Self {
++                startup,
++                unlinked: Cell::new(false),
+             }
+-        });
+-        let startup = WorkerService::new_dynamic(
+-            factory,
+-            isolate_name,
+-            source,
+-            memory_limit_mb,
+-            server,
+-            abort_isolate,
+-        )
+-        .boxed_local()
+-        .shared();
+-        Rc::new(Self {
+-            startup,
+-            unlinked: Cell::new(false),
+         })
+     }
+ 
++    fn memory_retirement(&self) -> Option<MemoryRetirement> {
++        let service = self.startup.peek()?.as_ref().ok()?;
++        service.memory_retirement()
++    }
++
+     /// Resolves once the worker has started; fails with the startup error.
+     pub fn startup(&self) -> Shared<LocalBoxFuture<'static, Result<Rc<WorkerService>>>> {
+         self.startup.clone()
 diff --git a/src/workerd/server/server/worker.rs b/src/workerd/server/server/worker.rs
-index ad6a5276e..06fc05dc8 100644
+index ad6a5276e0c9aa5b133037ac43efd6125f5933f2..309205911066dba75af396328344f093cbb7231e 100644
 --- a/src/workerd/server/server/worker.rs
 +++ b/src/workerd/server/server/worker.rs
 @@ -218,6 +218,8 @@ enum RetireMode {
@@ -742,16 +1004,18 @@ index ad6a5276e..06fc05dc8 100644
              let config_spec = keep_spec.then(|| RecycleSpec {
                  service_index,
                  spec,
-@@ -430,6 +436,8 @@ impl WorkerService {
+@@ -430,6 +436,10 @@ impl WorkerService {
              worker: RefCell::new(worker),
              metadata,
              startup: RefCell::default(),
 +            retirement: RefCell::new(None),
-+            budget_enabled: compiled.as_ref().is_some_and(|c| ffi::worker_memory_enabled(c)),
++            budget_enabled: compiled
++                .as_ref()
++                .is_some_and(|c| ffi::worker_memory_enabled(c)),
              recompiling: RefCell::new(None),
              config_spec,
              storage: pending.storage.clone(),
-@@ -636,6 +644,8 @@ impl WorkerService {
+@@ -636,6 +646,8 @@ impl WorkerService {
                  config: None,
              }),
              startup: RefCell::default(),
@@ -760,7 +1024,7 @@ index ad6a5276e..06fc05dc8 100644
              recompiling: RefCell::new(None),
              config_spec: None,
              storage: None,
-@@ -1112,7 +1122,7 @@ impl WorkerService {
+@@ -1112,7 +1124,7 @@ impl WorkerService {
  
      fn can_recycle(&self) -> bool {
          self.recompile_spec()
@@ -769,7 +1033,7 @@ index ad6a5276e..06fc05dc8 100644
      }
  
      fn is_evictable(&self) -> bool {
-@@ -1259,6 +1269,7 @@ impl WorkerService {
+@@ -1259,6 +1271,7 @@ impl WorkerService {
      /// callers can control when it drops relative to `namespaces` / `channels`.
      fn teardown_isolate(&self, mode: RetireMode) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
          self.factory.remove_isolate(self);
@@ -777,7 +1041,7 @@ index ad6a5276e..06fc05dc8 100644
          let startup = self.startup.borrow_mut().take();
          let recompiling = self.recompiling.borrow_mut().take();
          let retired = self.take_for_retire(mode);
-@@ -1283,7 +1294,9 @@ impl WorkerService {
+@@ -1283,17 +1296,53 @@ impl WorkerService {
      pub fn is_condemned(&self) -> bool {
          match &*self.worker.borrow() {
              IsolateState::Uncompiled => false,
@@ -788,7 +1052,17 @@ index ad6a5276e..06fc05dc8 100644
              IsolateState::Condemned => true,
          }
      }
-@@ -1293,7 +1306,28 @@ impl WorkerService {
+ 
++    pub(crate) fn memory_retirement(&self) -> Option<MemoryRetirement> {
++        let worker = self.current_compiled()?;
++        if !ffi::worker_memory_retiring(&worker) {
++            return None;
++        }
++        self.retirement.borrow().clone()
++    }
++
+     pub(crate) fn abort_facets(&self) {
+         let reason = kj::overloaded!("Worker has exceeded memory limit.");
          self.isolate_facets.abort_all(Some(&reason));
      }
  
@@ -798,27 +1072,32 @@ index ad6a5276e..06fc05dc8 100644
 +            ffi::worker_memory_start_serving(compiled);
 +            let worker = Rc::clone(compiled);
 +            let weak = Rc::downgrade(self);
-+            let retirement = self.factory.spawn(async move {
-+                ffi::worker_memory_retire(&worker).await?;
-+                if let Some(service) = weak.upgrade()
-+                    && service.current_compiled().is_some_and(|current| Rc::ptr_eq(&current, &worker))
-+                {
-+                    service.retire_isolate(RetireMode::Condemn);
-+                    if let Ok(channels) = service.channels()
-+                        && let Some(abort) = &channels.abort_isolate
++            let retirement = self
++                .factory
++                .spawn(async move {
++                    ffi::worker_memory_retire(&worker).await?;
++                    if let Some(service) = weak.upgrade()
++                        && service
++                            .current_compiled()
++                            .is_some_and(|current| Rc::ptr_eq(&current, &worker))
 +                    {
-+                        abort();
++                        service.retire_isolate(RetireMode::Condemn);
++                        if let Ok(channels) = service.channels()
++                            && let Some(abort) = &channels.abort_isolate
++                        {
++                            abort();
++                        }
 +                    }
-+                }
-+                Ok(())
-+            }).shared();
++                    Ok(())
++                })
++                .shared();
 +            *self.retirement.borrow_mut() = Some(retirement);
 +            return;
 +        }
          ffi::worker_watch_termination(compiled, Box::new(WorkerHandle(Rc::downgrade(self))));
      }
  
-@@ -1352,6 +1386,12 @@ impl WorkerService {
+@@ -1352,6 +1401,12 @@ impl WorkerService {
          let Some(spec) = self.recompile_spec() else {
              return Ok(());
          };

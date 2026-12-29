@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Consolidate the patch series into CPU budgets, memory budgets and resource metrics. Verify each topic against its source tree when regenerating patches.
+
 - Update the official workerd submodule to [v1.20261225.1](https://github.com/cloudflare/workerd/releases/tag/v1.20261225.1) and Bazel to 9.4.0. Use upstream V8 16.1.169.4 and redirect handling. The `error` redirect mode is on by default from compatibility date 2026-12-22. Earlier dates require `fetch_redirect_error`.
 - Use upstream isolate recycling for static Workers. Preserve opt-in draining, bounded overlap for named dynamic Workers and resource metrics. Use either upstream `limits.memoryMb` or the experimental memory budget for a Worker.
 - Allow explicitly selected named entrypoints (comma-separated) on a static service to renew their CPU budget between event-loop turns. Preserve cumulative CPU metrics and request-wide enforcement for dynamically loaded Workers.

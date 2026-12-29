@@ -42,6 +42,25 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + '\n')
 
 
+def patch_inputs(directory):
+    names = []
+    for name in (directory / 'series').read_text().splitlines():
+        name = name.strip()
+        if not name or name.startswith('#'):
+            continue
+        if Path(name).name != name or not name.endswith('.patch'):
+            raise RuntimeError('Each series entry must be a patch filename, without directories.')
+        if name in names:
+            raise RuntimeError(f'Duplicate patch in series: {name}')
+        names.append(name)
+    if not names:
+        raise RuntimeError('Empty patch series.')
+    unused = sorted(p.name for p in directory.glob('*.patch') if p.name not in names)
+    if unused:
+        raise RuntimeError(f'Unlisted patches: {", ".join(unused)}')
+    return [{'file': name, 'sha256': sha(directory / name)} for name in names]
+
+
 def inputs():
     if not (UPSTREAM / '.git').exists():
         raise RuntimeError('Run git submodule update --init --recursive first.')
@@ -58,16 +77,7 @@ def inputs():
     dockerfile = (ROOT / 'docker/Dockerfile.build').read_text()
     if f'/bazel-{bazel_version}-linux-' not in dockerfile:
         raise RuntimeError(f'Build image must use upstream Bazel {bazel_version}.')
-    patches = []
-    for name in (ROOT / 'patches/series').read_text().splitlines():
-        name = name.strip()
-        if not name or name.startswith('#'):
-            continue
-        if Path(name).name != name or not name.endswith('.patch'):
-            raise RuntimeError('Each series entry must be a patch filename, without directories.')
-        patches.append({'file': name, 'sha256': sha(ROOT / 'patches' / name)})
-    if not patches:
-        raise RuntimeError('Empty patch series.')
+    patches = patch_inputs(ROOT / 'patches')
     files = ['scripts/distro.py', 'scripts/versioning.py', 'docker/Dockerfile.build',
              'tests/integration.py', 'tests/memory_integration.py', 'tests/loader_memory_integration.py',
              'tests/cpu_metrics_integration.py', 'tests/memory_metrics_integration.py']
