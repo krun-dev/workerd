@@ -447,10 +447,10 @@ index 000000000..32c79e0b8
 +
 +}  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
-index 834b9832e..9c3317f14 100644
+index 834b9832e..0c1d232eb 100644
 --- a/src/workerd/server/factory/worker-factory-impl.h
 +++ b/src/workerd/server/factory/worker-factory-impl.h
-@@ -157,6 +157,8 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
+@@ -157,9 +157,16 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
    void taskFailed(kj::Exception&& exception) override;
  };
  
@@ -459,7 +459,15 @@ index 834b9832e..9c3317f14 100644
  // The result of compilation. For a lazy compile this crosses threads with no dynamic
  // source, no outstanding V8 handles outside the Worker, and no event-loop state.
  struct WorkerProgram {
-@@ -171,6 +173,8 @@ struct WorkerProgram {
++  // The out-of-line destructor sees the complete ExperimentalMemoryBudget type.
++  WorkerProgram();
++  WorkerProgram(WorkerProgram&&);
++  ~WorkerProgram() noexcept(false);
++
+   kj::String name;
+   // A compiler thread reads the immutable config bytes through its own reader. Modules
+   // and extensions can retain views into it for the lifetime of the Worker.
+@@ -171,6 +178,8 @@ struct WorkerProgram {
    // A dynamic worker's source: its `env`, its tails and the content its script points into.
    kj::Maybe<DynamicWorkerSource> dynamicSource;
    kj::Maybe<kj::String> accessBlobHeader;
@@ -468,16 +476,16 @@ index 834b9832e..9c3317f14 100644
    bool isDynamic = false;
  
    kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
-@@ -214,6 +218,7 @@ class CompiledWorker::Impl final: public kj::Refcounted,
+@@ -214,6 +223,7 @@ class CompiledWorker::Impl final: public kj::Refcounted,
                                    public WorkerProgram,
                                    private kj::TaskSet::ErrorHandler {
   public:
-+  ~Impl() noexcept(false);
++  ~Impl() noexcept(false) override;
    Impl(const WorkerFactory& factory, WorkerProgram&& program);
  
    const WorkerFactory& factory;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index bdc3257bd..9768ced00 100644
+index bdc3257bd..e4de1c566 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
 @@ -4,6 +4,7 @@
@@ -488,14 +496,14 @@ index bdc3257bd..9768ced00 100644
  
  #include <workerd/api/analytics-engine.capnp.h>
  #include <workerd/api/trace.h>
-@@ -328,6 +329,33 @@ namespace {
+@@ -328,6 +329,32 @@ namespace {
  class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
   public:
    using SingleTenantIsolateLimitEnforcer::SingleTenantIsolateLimitEnforcer;
 +  void setBudget(ExperimentalMemoryBudget& budget) {
 +    memory = kj::addRef(budget);
 +  }
-+  ~BudgetIsolateLimits() noexcept(false) {
++  ~BudgetIsolateLimits() noexcept(false) override {
 +    if (memory.get() != nullptr) memory->disposed();
 +  }
 +  v8::Isolate::CreateParams getCreateParams() override {
@@ -518,11 +526,10 @@ index bdc3257bd..9768ced00 100644
 +    return (memory.get() != nullptr && memory->exceeded()) ||
 +        SingleTenantIsolateLimitEnforcer::hasExcessivelyExceededHeapLimit();
 +  }
-+
  
    kj::Own<void> enterStartupJs(jsg::Lock& js,
        kj::OneOf<kj::Exception, kj::Duration>& result) const override {
-@@ -339,12 +367,16 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
+@@ -339,12 +366,16 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
    }
  
   private:
@@ -540,7 +547,7 @@ index bdc3257bd..9768ced00 100644
      return inner;
    }
  };
-@@ -1255,12 +1287,16 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
+@@ -1255,12 +1286,16 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
  #if __linux__
    limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name);
  #endif
@@ -558,10 +565,14 @@ index bdc3257bd..9768ced00 100644
  }
  
  }  // namespace
-@@ -1551,6 +1587,10 @@ kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rus
+@@ -1551,6 +1586,14 @@ kj::Own<ActorIdHandle> actor_id_from_durable_string(::rust::Str uniqueKey, ::rus
  // =======================================================================================
  // CompiledWorker
  
++WorkerProgram::WorkerProgram() = default;
++WorkerProgram::WorkerProgram(WorkerProgram&&) = default;
++WorkerProgram::~WorkerProgram() noexcept(false) = default;
++
 +CompiledWorker::Impl::~Impl() noexcept(false) {
 +  if (memory.get() != nullptr) memory->disarmWatchdog();
 +}
@@ -569,7 +580,7 @@ index bdc3257bd..9768ced00 100644
  CompiledWorker::Impl::Impl(const WorkerFactory& factory, WorkerProgram&& program)
      : WorkerProgram(kj::mv(program)),
        factory(factory),
-@@ -1795,6 +1835,9 @@ enum class CompileMode { EAGER, LAZY };
+@@ -1795,6 +1838,9 @@ enum class CompileMode { EAGER, LAZY };
  bool isLazyEligible(const WorkerFactory::Options& options,
      const WorkerProgram& program,
      kj::Maybe<kj::StringPtr> moduleFallback) {
@@ -579,7 +590,7 @@ index bdc3257bd..9768ced00 100644
    // A module fallback can block on a network service, and snapshot creation writes to disk on
    // startup. Neither belongs on a stoppable compiler thread. The snapshot creation check is
    // defense-in-depth alongside `check_multithread()`, which refuses those flags under
-@@ -1896,6 +1939,11 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1896,6 +1942,11 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
    auto& bundledProcess = prepared.bundledProcess;
    bool lazyEligible = prepared.lazyEligible;
  
@@ -591,7 +602,7 @@ index bdc3257bd..9768ced00 100644
    kj::Maybe<size_t> heapLimit;
    if (spec.memory_limit_mb > 0) {
      heapLimit = static_cast<size_t>(spec.memory_limit_mb) << 20;
-@@ -1955,7 +2003,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1955,7 +2006,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
                           kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
                           kj::Own<kj::CrossThreadPromiseFulfiller<void>> fulfiller = {}) {
      auto isolateObserver = newIsolateObserver(options);
@@ -600,7 +611,7 @@ index bdc3257bd..9768ced00 100644
      kj::Maybe<GuardedIsolateObserver&> guardedObserver;
      KJ_IF_SOME(lazyInput, lazy) {
        limitEnforcer = kj::refcounted<BudgetIsolateLimits>(
-@@ -1968,6 +2016,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1968,6 +2019,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
        limitEnforcer =
            kj::refcounted<BudgetIsolateLimits>(heapLimit, kj::mv(fulfiller));
      }
@@ -608,7 +619,7 @@ index bdc3257bd..9768ced00 100644
      auto& enforcer = *limitEnforcer;
      auto listeners = KJ_MAP(listener, spec.inbound_listeners) {
        return Worker::Api::InboundListener{
-@@ -2012,7 +2061,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -2012,7 +2064,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
    kj::Maybe<jsg::SnapshotConfig> snapshotConfig;
    // Not with a module fallback service either: the zygote has none, so a top level that tolerates
    // a failed import (`try { await import(x) } catch {}`) would bake the failure in.
@@ -618,7 +629,7 @@ index bdc3257bd..9768ced00 100644
        !inspectorConfigured && moduleFallback == kj::none &&
        supportsStartupSnapshot(impl->name, featureFlags, workerSource, envGlobals)) {
      // The zygote reports into a reporter of its own: its failures must never surface as the
-@@ -2158,6 +2208,9 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -2158,6 +2211,9 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
      .lazy_eligible = lazyEligible && errorReporter.errors.empty(),
      .main_module_url = toRustString(mainModuleUrl),
    };
@@ -628,7 +639,7 @@ index bdc3257bd..9768ced00 100644
    impl->worker = kj::mv(worker);
    return kj::mv(impl);
  }
-@@ -2380,6 +2433,39 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
+@@ -2380,6 +2436,39 @@ kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& constFactory,
    return kj::mv(program);
  }
  

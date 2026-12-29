@@ -130,10 +130,10 @@ index d67f8f4fe..d4be0556c 100644
  
  }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
-index 9c3317f14..474a51e07 100644
+index 0c1d232eb..fb45fd63f 100644
 --- a/src/workerd/server/factory/worker-factory-impl.h
 +++ b/src/workerd/server/factory/worker-factory-impl.h
-@@ -176,6 +176,9 @@ struct WorkerProgram {
+@@ -181,6 +181,9 @@ struct WorkerProgram {
    // Only eager programs may own the event-loop-local retirement state.
    kj::Own<ExperimentalMemoryBudget> memory;
    bool isDynamic = false;
@@ -144,10 +144,10 @@ index 9c3317f14..474a51e07 100644
    kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
    kj::Maybe<kj::Own<const Worker>> worker;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 118a856e0..30cc7913f 100644
+index 3a6668629..df6ef88d2 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -1302,7 +1302,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
+@@ -1301,7 +1301,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
        accessInfo.map([](kj::Own<AccessInfo>& info) { return kj::addRef(*info); }));
    kj::Own<LimitEnforcer> limitEnforcer = makeLimitEnforcer(worker);
  #if __linux__
@@ -158,7 +158,7 @@ index 118a856e0..30cc7913f 100644
  #endif
    auto memoryObserver = kj::addRef(*observer);
    auto entrypoint = newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
-@@ -1873,6 +1875,17 @@ PreparedWorker prepareConfigWorker(
+@@ -1876,6 +1878,17 @@ PreparedWorker prepareConfigWorker(
    auto& impl = *prepared.program;
    impl.name = kj::str(spec.name);
    impl.isDynamic = false;

@@ -80,7 +80,7 @@ index 8ba00c41a..f0c5fd142 100644
    // This is used by the workerdDebugPort binding to connect to remote workerd instances.
    virtual kj::Network& getWorkerdDebugPortNetwork() {
 diff --git a/src/workerd/server/factory/experimental-memory-limit.h b/src/workerd/server/factory/experimental-memory-limit.h
-index 32c79e0b8..fb53f6ffa 100644
+index 32c79e0b8..b12f7f08f 100644
 --- a/src/workerd/server/factory/experimental-memory-limit.h
 +++ b/src/workerd/server/factory/experimental-memory-limit.h
 @@ -69,6 +69,16 @@ class ExperimentalMemoryBudget final: public kj::Refcounted {
@@ -117,7 +117,8 @@ index 32c79e0b8..fb53f6ffa 100644
      v8::HeapStatistics stats;
      isolate->GetHeapStatistics(&stats);
      // Registered external memory includes ArrayBuffer backing stores, not all native memory.
-     auto used = stats.used_heap_size() + stats.external_memory();
+-    auto used = stats.used_heap_size() + stats.external_memory();
++    auto used = stats.used_heap_size() + isolate->GetExternalMemory();
 +    if (metrics) sampledBytes = used;
 +    if (!enabled()) return;
      if (used > limit) retire();
@@ -141,10 +142,10 @@ index 32c79e0b8..fb53f6ffa 100644
    uint64_t graceMs = 5000;
    uint requests = 0;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 10f7510ee..118a856e0 100644
+index 7e399eecd..3a6668629 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -374,7 +374,7 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
+@@ -373,7 +373,7 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
      auto cpu = enterExperimentalStartupCpu(js, result);
      if (cpu.get() != nullptr) inner = cpu.attach(kj::mv(inner));
  #endif
@@ -153,7 +154,7 @@ index 10f7510ee..118a856e0 100644
        return kj::heap<MemoryStartupScope>(*memory, js, result, kj::mv(inner));
      }
      return inner;
-@@ -1005,6 +1005,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
+@@ -1004,6 +1004,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
          loaderChannel, nameStr, kj::heap<DynamicSource>(kj::mv(fetchSource))));
    }
  
@@ -172,7 +173,7 @@ index 10f7510ee..118a856e0 100644
    kj::Network& getWorkerdDebugPortNetwork() override {
      requireDebugPort();
      return worker->factory.getImpl().network;
-@@ -1946,6 +1958,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+@@ -1949,6 +1961,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
  
    if (lazy == kj::none) {
      impl->memory = kj::refcounted<ExperimentalMemoryBudget>(impl->name);
@@ -180,7 +181,7 @@ index 10f7510ee..118a856e0 100644
      KJ_REQUIRE(!impl->memory->enabled() || spec.memory_limit_mb == 0,
          "Do not combine limits.memoryMb with WORKERD_EXPERIMENTAL_MEMORY_MB");
    }
-@@ -2442,6 +2455,11 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
+@@ -2445,6 +2458,11 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
    return worker.getImpl().memory.get() != nullptr && worker.getImpl().memory->enabled();
  }
  

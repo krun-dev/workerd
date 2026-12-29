@@ -119,10 +119,10 @@ index b4b6d36ec..d67f8f4fe 100644
  
  }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 9768ced00..10f7510ee 100644
+index e4de1c566..7e399eecd 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -488,7 +488,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+@@ -487,7 +487,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
        KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
          t->recordTimestamp(ioContext.now());
        }
@@ -131,7 +131,7 @@ index 9768ced00..10f7510ee 100644
      }
    }
  
-@@ -507,6 +507,10 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+@@ -506,6 +506,10 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
      }
    }
  
@@ -142,7 +142,7 @@ index 9768ced00..10f7510ee 100644
    void reportCanceled() override {
      if (outcome == EventOutcome::OK) {
        outcome = EventOutcome::CANCELED;
-@@ -562,6 +566,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+@@ -561,6 +565,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
    kj::Maybe<kj::Rc<WorkerTracer>> tracer;
    kj::Maybe<WorkerInterface&> inner;
    EventOutcome outcome = EventOutcome::OK;
