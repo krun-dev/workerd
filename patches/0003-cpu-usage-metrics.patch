@@ -1,8 +1,8 @@
 diff --git a/src/workerd/io/observer.h b/src/workerd/io/observer.h
-index 425825525..e3e90bc89 100644
+index bf8ad8e15..5ef03e6ba 100644
 --- a/src/workerd/io/observer.h
 +++ b/src/workerd/io/observer.h
-@@ -142,6 +142,10 @@ class RequestObserver: public kj::Refcounted {
+@@ -144,6 +144,10 @@ class RequestObserver: public kj::Refcounted {
    // may still be in progress.
    virtual void jsDone() {}
  
@@ -14,10 +14,10 @@ index 425825525..e3e90bc89 100644
    // the prewarm metric will be incremented.
    virtual void setIsPrewarm() {}
 diff --git a/src/workerd/io/trace-stream.c++ b/src/workerd/io/trace-stream.c++
-index 55097032e..87e297345 100644
+index fc8861560..29928ad77 100644
 --- a/src/workerd/io/trace-stream.c++
 +++ b/src/workerd/io/trace-stream.c++
-@@ -477,7 +477,7 @@ jsg::JsValue ToJs(jsg::Lock& js, const Outcome& outcome, StringCache& cache) {
+@@ -505,7 +505,7 @@ jsg::JsValue ToJs(jsg::Lock& js, const Outcome& outcome, StringCache& cache) {
    obj.set(js, TYPE_STR, cache.get(js, OUTCOME_STR));
    obj.set(js, OUTCOME_STR, ToJs(js, outcome.outcome, cache));
  
@@ -27,10 +27,10 @@ index 55097032e..87e297345 100644
  
    obj.set(js, CPUTIME_STR, js.num(cpuTime));
 diff --git a/src/workerd/io/trace.c++ b/src/workerd/io/trace.c++
-index ce5681df8..1c19f74b4 100644
+index d93fa230e..a2a7f8ace 100644
 --- a/src/workerd/io/trace.c++
 +++ b/src/workerd/io/trace.c++
-@@ -1876,12 +1876,15 @@ Outcome::Outcome(EventOutcome outcome, kj::Duration cpuTime, kj::Duration wallTi
+@@ -1977,12 +1977,15 @@ Outcome::Outcome(EventOutcome outcome, kj::Duration cpuTime, kj::Duration wallTi
  
  Outcome::Outcome(rpc::Trace::Outcome::Reader reader)
      : outcome(reader.getOutcome()),
@@ -48,10 +48,10 @@ index ce5681df8..1c19f74b4 100644
  }
  
 diff --git a/src/workerd/io/worker-interface.capnp b/src/workerd/io/worker-interface.capnp
-index 0636de681..c2831d870 100644
+index 9d0658a89..ddf56020f 100644
 --- a/src/workerd/io/worker-interface.capnp
 +++ b/src/workerd/io/worker-interface.capnp
-@@ -373,6 +373,8 @@ struct Trace @0x8e8d911203762d34 {
+@@ -393,6 +393,8 @@ struct Trace @0x8e8d911203762d34 {
      outcome @0 :EventOutcome;
      cpuTime @1 :UInt64;
      wallTime @2 :UInt64;
@@ -119,10 +119,10 @@ index b4b6d36ec..d67f8f4fe 100644
  
  }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 7a6a23ca3..25f8c5137 100644
+index 9768ced00..10f7510ee 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -452,7 +452,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+@@ -488,7 +488,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
        KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
          t->recordTimestamp(ioContext.now());
        }
@@ -131,7 +131,7 @@ index 7a6a23ca3..25f8c5137 100644
      }
    }
  
-@@ -471,6 +471,10 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+@@ -507,6 +507,10 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
      }
    }
  
@@ -139,10 +139,10 @@ index 7a6a23ca3..25f8c5137 100644
 +    cpuTime += delta;
 +  }
 +
-   void reportOnHibernateOutcome(EventOutcome hookOutcome) override {
-     if (outcome == EventOutcome::OK) outcome = hookOutcome;
-   }
-@@ -524,6 +528,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
+   void reportCanceled() override {
+     if (outcome == EventOutcome::OK) {
+       outcome = EventOutcome::CANCELED;
+@@ -562,6 +566,7 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
    kj::Maybe<kj::Rc<WorkerTracer>> tracer;
    kj::Maybe<WorkerInterface&> inner;
    EventOutcome outcome = EventOutcome::OK;

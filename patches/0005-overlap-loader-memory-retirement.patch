@@ -1,18 +1,5 @@
-diff --git a/src/workerd/server/server/config.rs b/src/workerd/server/server/config.rs
-index eb27593de..9a62a2679 100644
---- a/src/workerd/server/server/config.rs
-+++ b/src/workerd/server/server/config.rs
-@@ -1597,7 +1597,7 @@ impl Server {
-                 access_binding_channel,
-                 has_debug_port: pending.bindings.has_debug_port,
-                 server: Rc::downgrade(self),
--                abort_isolate: None,
-+                on_dynamic_worker_exit: None,
-             },
-             storage_path.as_deref(),
-         )
 diff --git a/src/workerd/server/server/loader.rs b/src/workerd/server/server/loader.rs
-index faf3be211..d3c8afc9a 100644
+index 59c47a234..a8176a861 100644
 --- a/src/workerd/server/server/loader.rs
 +++ b/src/workerd/server/server/loader.rs
 @@ -19,6 +19,7 @@ use std::rc::Weak;
@@ -23,7 +10,7 @@ index faf3be211..d3c8afc9a 100644
  use kj_rs::KjMaybe;
  use kj_rs::KjOwn;
  use worker::Interface;
-@@ -39,6 +40,7 @@ use crate::channels::WorkerInterface;
+@@ -40,6 +41,7 @@ use crate::channels::WorkerInterface;
  use crate::channels::attach;
  use crate::config::Factory;
  use crate::config::Server;
@@ -31,13 +18,15 @@ index faf3be211..d3c8afc9a 100644
  use crate::worker::WorkerService;
  
  /// One `workerLoader` namespace. Bindings with the same `id` share a namespace, so a worker
-@@ -46,9 +48,35 @@ use crate::worker::WorkerService;
- pub struct WorkerLoaderNamespace {
+@@ -48,11 +50,29 @@ pub struct WorkerLoaderNamespace {
      server: Weak<Server>,
      name: String,
--    /// The named workers. A worker that aborts its isolate leaves the map, so the next load under
--    /// its name compiles afresh. Unnamed workers are owned by their JS handles alone.
--    isolates: RefCell<HashMap<String, Rc<WorkerStub>>>,
+     memory_limit_mb: u32,
+-    next_id: Cell<u64>,
+-    /// The named workers, keyed by name and paired with a monotonic instance id so a deferred
+-    /// abort from a condemned stub never evicts a newer replacement. Unnamed workers are owned by
+-    /// their JS handles alone.
+-    isolates: RefCell<HashMap<String, (u64, Rc<WorkerStub>)>>,
 +    /// Unnamed workers are owned by their JS handles alone.
 +    isolates: RefCell<HashMap<String, NamedWorkers>>,
 +}
@@ -61,45 +50,60 @@ index faf3be211..d3c8afc9a 100644
 +            .iter()
 +            .chain(self.draining.iter().map(|old| &old.stub))
 +    }
-+}
-+
-+#[derive(Clone, Copy)]
-+pub(crate) enum DynamicWorkerExit {
-+    Abort,
-+    MemoryRetired,
  }
  
  impl WorkerLoaderNamespace {
-@@ -76,26 +104,43 @@ impl WorkerLoaderNamespace {
+@@ -63,7 +83,6 @@ impl WorkerLoaderNamespace {
+             server,
+             name,
+             memory_limit_mb,
+-            next_id: Cell::new(0),
+             isolates: RefCell::new(HashMap::new()),
+         })
+     }
+@@ -87,40 +106,45 @@ impl WorkerLoaderNamespace {
          // An isolate's name is never keyed on nor shown to the app; it is for error logs.
          let stub = match name {
              Some(name) => {
--                if let Some(stub) = self.isolates.borrow().get(name) {
--                    return Ok(Rc::clone(stub));
+-                let existing = self
+-                    .isolates
+-                    .borrow()
+-                    .get(name)
+-                    .map(|(_, stub)| Rc::clone(stub));
+-                if let Some(stub) = existing {
+-                    if !stub.is_condemned() {
+-                        return Ok(stub);
 +                let retirement = {
 +                    let isolates = self.isolates.borrow();
 +                    if let Some(current) = isolates
 +                        .get(name)
 +                        .and_then(|workers| workers.current.as_ref())
 +                    {
-+                        let Some(retirement) = current.memory_retirement() else {
++                        let retirement = current.memory_retirement();
++                        if retirement.is_none() && !current.is_condemned() {
 +                            return Ok(Rc::clone(current));
-+                        };
-+                        Some(retirement)
++                        }
++                        retirement
 +                    } else {
 +                        None
-+                    }
+                     }
+-                    self.isolates.borrow_mut().remove(name);
 +                };
 +                let mut isolates = self.isolates.borrow_mut();
 +                let workers = isolates.entry(name.to_owned()).or_default();
 +                if let Some((stub, retirement)) = workers.current.take().zip(retirement) {
 +                    workers.draining.push(DrainingWorker { stub, retirement });
                  }
+-                let id = self.next_id.get();
+-                self.next_id.set(id + 1);
 -                let namespace = Rc::downgrade(self);
 -                let key = name.to_owned();
 -                let on_abort: Box<dyn Fn()> = Box::new(move || {
 -                    if let Some(namespace) = namespace.upgrade() {
--                        namespace.isolates.borrow_mut().remove(&key);
+-                        let mut isolates = namespace.isolates.borrow_mut();
+-                        if isolates.get(&key).is_some_and(|(cur, _)| *cur == id) {
+-                            isolates.remove(&key);
+-                        }
 +
 +                // If both generations hit the limit, queue one shared replacement startup.
 +                // Its code is fetched only after a slot is free.
@@ -115,46 +119,53 @@ index faf3be211..d3c8afc9a 100644
                      Weak::clone(&self.server),
                      format!("{}:{name}", self.name),
                      source,
+                     self.memory_limit_mb,
 -                    Some(on_abort),
 +                    Some((self, name)),
 +                    startup_after,
                  );
 -                self.isolates
 -                    .borrow_mut()
--                    .insert(name.to_owned(), Rc::clone(&stub));
+-                    .insert(name.to_owned(), (id, Rc::clone(&stub)));
 +                workers.current = Some(Rc::clone(&stub));
                  stub
              }
              None => WorkerStub::new(
-@@ -104,6 +149,7 @@ impl WorkerLoaderNamespace {
-                 format!("{}:dynamic:{:032x}", self.name, rand::random::<u128>()),
+@@ -134,6 +158,7 @@ impl WorkerLoaderNamespace {
                  source,
+                 self.memory_limit_mb,
                  None,
 +                None,
              ),
          };
  
-@@ -120,25 +166,51 @@ impl WorkerLoaderNamespace {
+@@ -150,25 +175,57 @@ impl WorkerLoaderNamespace {
          Ok(stub)
      }
  
-+    fn remove_generation(&self, name: &str, stub: &Weak<WorkerStub>, exit: DynamicWorkerExit) {
++    fn remove_generation(&self, name: &str, stub: &Weak<WorkerStub>) {
++        // An explicit abort during a drain must keep the generation alive. The retirement
++        // task calls us again after removing the compiled isolate.
++        if stub
++            .upgrade()
++            .is_some_and(|stub| stub.memory_retirement().is_some())
++        {
++            return;
++        }
 +        let mut isolates = self.isolates.borrow_mut();
 +        let Some(workers) = isolates.get_mut(name) else {
 +            return;
 +        };
-+        if workers.current.as_ref().is_some_and(|current| {
-+            std::ptr::eq(stub.as_ptr(), Rc::as_ptr(current))
-+                && (matches!(exit, DynamicWorkerExit::MemoryRetired)
-+                    || current.memory_retirement().is_none())
-+        }) {
++        if workers
++            .current
++            .as_ref()
++            .is_some_and(|current| std::ptr::eq(stub.as_ptr(), Rc::as_ptr(current)))
++        {
 +            workers.current.take();
 +        }
-+        if matches!(exit, DynamicWorkerExit::MemoryRetired) {
-+            workers
-+                .draining
-+                .retain(|old| !std::ptr::eq(stub.as_ptr(), Rc::as_ptr(&old.stub)));
-+        }
++        workers
++            .draining
++            .retain(|old| !std::ptr::eq(stub.as_ptr(), Rc::as_ptr(&old.stub)));
 +        if workers.current.is_none() && workers.draining.is_empty() {
 +            isolates.remove(name);
 +        }
@@ -162,7 +173,7 @@ index faf3be211..d3c8afc9a 100644
 +
      /// Drops every loaded worker's links, as the server does its own at teardown.
      pub fn unlink(&self) {
--        for stub in self.isolates.borrow().values() {
+-        for (_, stub) in self.isolates.borrow().values() {
 -            stub.unlink();
 +        for workers in self.isolates.borrow().values() {
 +            for stub in workers.stubs() {
@@ -178,7 +189,7 @@ index faf3be211..d3c8afc9a 100644
          self.isolates
              .borrow()
              .iter()
--            .filter_map(|(id, stub)| {
+-            .filter_map(|(id, (_, stub))| {
 -                let Some(Ok(service)) = stub.startup.peek() else {
 -                    return None;
 -                };
@@ -195,7 +206,7 @@ index faf3be211..d3c8afc9a 100644
                      id: id.clone(),
                      bytes,
                  })
-@@ -156,35 +228,48 @@ pub struct WorkerStub {
+@@ -186,42 +243,53 @@ pub struct WorkerStub {
  }
  
  impl WorkerStub {
@@ -207,6 +218,7 @@ index faf3be211..d3c8afc9a 100644
          server: Weak<Server>,
          isolate_name: String,
          source: KjOwn<DynamicSource>,
+         memory_limit_mb: u32,
 -        on_abort: Option<Box<dyn Fn()>>,
 +        named: Option<(&Rc<WorkerLoaderNamespace>, &str)>,
 +        startup_after: Option<[MemoryRetirement; 2]>,
@@ -218,18 +230,26 @@ index faf3be211..d3c8afc9a 100644
 +        Rc::new_cyclic(move |stub| {
 +            let named = named.map(|(namespace, key)| (Rc::downgrade(namespace), key.to_owned()));
 +            let stub = Weak::clone(stub);
-+            let on_exit = Box::new(move |exit| {
-+                if let Some((namespace, key)) = &named {
-+                    if let Some(namespace) = namespace.upgrade() {
-+                        namespace.remove_generation(key, &stub, exit);
-+                    }
++            let on_exit = Box::new(move || {
++                if let Some((namespace, key)) = &named
++                    && let Some(namespace) = namespace.upgrade()
++                {
++                    namespace.remove_generation(key, &stub);
 +                }
 +            });
 +            let startup = async move {
 +                if let Some(retiring) = startup_after {
 +                    select_ok(retiring).await?;
 +                }
-+                WorkerService::new_dynamic(factory, isolate_name, source, server, on_exit).await
++                WorkerService::new_dynamic(
++                    factory,
++                    isolate_name,
++                    source,
++                    memory_limit_mb,
++                    server,
++                    on_exit,
++                )
++                .await
              }
 -            if let Some(on_abort) = &on_abort {
 -                on_abort();
@@ -240,10 +260,16 @@ index faf3be211..d3c8afc9a 100644
 +                unlinked: Cell::new(false),
              }
 -        });
--        let startup =
--            WorkerService::new_dynamic(factory, isolate_name, source, server, abort_isolate)
--                .boxed_local()
--                .shared();
+-        let startup = WorkerService::new_dynamic(
+-            factory,
+-            isolate_name,
+-            source,
+-            memory_limit_mb,
+-            server,
+-            abort_isolate,
+-        )
+-        .boxed_local()
+-        .shared();
 -        Rc::new(Self {
 -            startup,
 -            unlinked: Cell::new(false),
@@ -252,147 +278,77 @@ index faf3be211..d3c8afc9a 100644
  
 +    fn memory_retirement(&self) -> Option<MemoryRetirement> {
 +        let service = self.startup.peek()?.as_ref().ok()?;
-+        if service.memory_retiring() {
-+            service.memory_retirement()
-+        } else {
-+            None
-+        }
++        service.memory_retirement()
 +    }
 +
      /// Resolves once the worker has started; fails with the startup error.
      pub fn startup(&self) -> Shared<LocalBoxFuture<'static, Result<Rc<WorkerService>>>> {
          self.startup.clone()
 diff --git a/src/workerd/server/server/worker.rs b/src/workerd/server/server/worker.rs
-index f8623897a..c7a45f1b3 100644
+index 2b5b29485..ba3f5022e 100644
 --- a/src/workerd/server/server/worker.rs
 +++ b/src/workerd/server/server/worker.rs
-@@ -66,6 +66,7 @@ use crate::config::Server;
- use crate::config::capnp_error;
- use crate::config::invalid_config_error;
- use crate::config::text;
-+use crate::loader::DynamicWorkerExit;
- use crate::loader::WorkerLoaderNamespace;
- use crate::loader::dynamic_transfer_error;
- use crate::tasks::TaskHandle;
-@@ -112,16 +113,18 @@ pub struct LinkedChannels {
-     pub server: Weak<Server>,
-     /// How a dynamic worker unloads itself; a static worker aborting its isolate ends the
-     /// process.
--    pub abort_isolate: Option<Box<dyn Fn()>>,
-+    pub(crate) on_dynamic_worker_exit: Option<Box<dyn Fn(DynamicWorkerExit)>>,
- }
- 
-+pub(crate) type MemoryRetirement = Shared<LocalBoxFuture<'static, Result<()>>>;
-+
- /// A compiled worker and what the service graph hangs off it.
- pub struct WorkerService {
-     factory: Rc<Factory>,
-     /// The service's name in the config; none for a dynamic worker, which no token can name.
-     service_name: Option<String>,
-     worker: RefCell<KjOwn<ffi::CompiledWorker>>,
--    retirement: RefCell<Option<Shared<LocalBoxFuture<'static, Result<()>>>>>,
-+    retirement: RefCell<Option<MemoryRetirement>>,
-     retirement_task: RefCell<Option<TaskHandle>>,
-     reloading: RefCell<Option<Shared<LocalBoxFuture<'static, Result<()>>>>>,
-     reload_spec: Option<(u32, Rc<ffi::WorkerSpec>, Vec<u64>)>,
-@@ -298,12 +301,12 @@ impl WorkerService {
-     /// itself; the table here is the worker's own `ctx.exports`, numbered after them. A dynamic
-     /// worker has no config, so no namespaces, no pending link and no name a token could carry;
-     /// `name` is for error logs. Compilation errors fail the load rather than being reported.
--    pub async fn new_dynamic(
-+    pub(crate) async fn new_dynamic(
-         factory: Rc<Factory>,
-         name: String,
-         source: KjOwn<DynamicSource>,
-         server: Weak<Server>,
--        abort_isolate: Box<dyn Fn()>,
-+        on_exit: Box<dyn Fn(DynamicWorkerExit)>,
-     ) -> Result<Rc<Self>> {
-         let spec = ffi::WorkerSpec {
-             name,
-@@ -391,7 +394,7 @@ impl WorkerService {
-                 access_binding_channel: None,
-                 has_debug_port: false,
-                 server,
--                abort_isolate: Some(abort_isolate),
-+                on_dynamic_worker_exit: Some(on_exit),
-             },
-             None,
-         )?;
-@@ -751,33 +754,36 @@ impl WorkerService {
-             return;
+@@ -437,7 +437,9 @@ impl WorkerService {
+             metadata,
+             startup: RefCell::default(),
+             retirement: RefCell::new(None),
+-            budget_enabled: compiled.as_ref().is_some_and(|c| ffi::worker_memory_enabled(c)),
++            budget_enabled: compiled
++                .as_ref()
++                .is_some_and(|c| ffi::worker_memory_enabled(c)),
+             recompiling: RefCell::new(None),
+             config_spec,
+             storage: pending.storage.clone(),
+@@ -1306,6 +1308,14 @@ impl WorkerService {
          }
-         ffi::worker_memory_start_serving(&worker);
--        let retirement =
--            async move { ffi::worker_memory_retire(&worker).await.map_err(Into::into) }
--                .boxed_local()
--                .shared();
-         let weak = Rc::downgrade(self);
--        let monitor = retirement.clone();
--        let task = self.factory.spawn(async move {
--            if monitor.await.is_ok() {
--                if let Some(service) = weak.upgrade() {
--                    if service.reload_spec.is_none() {
--                        if let Some(channels) = service.channels.borrow().as_ref() {
--                            if let Some(abort) = channels.abort_isolate.as_ref() {
--                                abort();
--                            }
--                        }
-+        let retirement = async move {
-+            ffi::worker_memory_retire(&worker).await?;
-+            if let Some(service) = weak.upgrade() {
-+                if let Some(channels) = service.channels.borrow().as_ref() {
-+                    if let Some(on_exit) = channels.on_dynamic_worker_exit.as_ref() {
-+                        on_exit(DynamicWorkerExit::MemoryRetired);
-                     }
-                 }
-             }
-+            Ok(())
-+        }
-+        .boxed_local()
-+        .shared();
-+        let monitor = retirement.clone();
-+        let task = self.factory.spawn(async move {
-+            let _ = monitor.await;
-         });
-         *self.retirement.borrow_mut() = Some(retirement);
-         *self.retirement_task.borrow_mut() = Some(task);
-     }
- 
--    fn memory_retiring(&self) -> bool {
-+    pub(crate) fn memory_retiring(&self) -> bool {
-         ffi::worker_memory_retiring(&self.worker.borrow())
      }
  
 +    pub(crate) fn memory_retirement(&self) -> Option<MemoryRetirement> {
++        let worker = self.current_compiled()?;
++        if !ffi::worker_memory_retiring(&worker) {
++            return None;
++        }
 +        self.retirement.borrow().clone()
 +    }
 +
-     pub(crate) fn sampled_memory_bytes(&self) -> u64 {
-         ffi::worker_sampled_memory_bytes(&self.worker.borrow())
-     }
-@@ -796,10 +802,7 @@ impl WorkerService {
-         let spec = Rc::clone(spec);
-         let globals = globals.clone();
-         let retirement = self
--            .retirement
--            .borrow()
--            .as_ref()
--            .cloned()
-+            .memory_retirement()
-             .ok_or_else(|| kj::failed!("worker retirement is not monitored"))?;
-         let service = Rc::downgrade(self);
-         let reloading = async move {
-@@ -1276,9 +1279,9 @@ impl ChannelFactory {
-     /// A dynamic worker unloads. A static worker cannot be replaced, so the call fails; the
-     /// runtime treats that failure as fatal and the process ends.
-     pub(crate) fn abort_isolate(&self, reason: &str) -> Result<()> {
--        match &self.0.abort_isolate {
--            Some(abort) => {
--                abort();
-+        match &self.0.on_dynamic_worker_exit {
-+            Some(on_exit) => {
-+                on_exit(DynamicWorkerExit::Abort);
-                 Ok(())
-             }
-             None => Err(kj::failed!(
+     pub(crate) fn abort_facets(&self) {
+         let reason = kj::overloaded!("Worker has exceeded memory limit.");
+         self.isolate_facets.abort_all(Some(&reason));
+@@ -1316,20 +1326,25 @@ impl WorkerService {
+             ffi::worker_memory_start_serving(compiled);
+             let worker = Rc::clone(compiled);
+             let weak = Rc::downgrade(self);
+-            let retirement = self.factory.spawn(async move {
+-                ffi::worker_memory_retire(&worker).await?;
+-                if let Some(service) = weak.upgrade()
+-                    && service.current_compiled().is_some_and(|current| Rc::ptr_eq(&current, &worker))
+-                {
+-                    service.retire_isolate(RetireMode::Condemn);
+-                    if let Ok(channels) = service.channels()
+-                        && let Some(abort) = &channels.abort_isolate
++            let retirement = self
++                .factory
++                .spawn(async move {
++                    ffi::worker_memory_retire(&worker).await?;
++                    if let Some(service) = weak.upgrade()
++                        && service
++                            .current_compiled()
++                            .is_some_and(|current| Rc::ptr_eq(&current, &worker))
+                     {
+-                        abort();
++                        service.retire_isolate(RetireMode::Condemn);
++                        if let Ok(channels) = service.channels()
++                            && let Some(abort) = &channels.abort_isolate
++                        {
++                            abort();
++                        }
+                     }
+-                }
+-                Ok(())
+-            }).shared();
++                    Ok(())
++                })
++                .shared();
+             *self.retirement.borrow_mut() = Some(retirement);
+             return;
+         }

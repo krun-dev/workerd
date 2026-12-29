@@ -1,15 +1,15 @@
 diff --git a/src/workerd/server/factory/BUILD.bazel b/src/workerd/server/factory/BUILD.bazel
-index 63dfe2f50..62534b9ce 100644
+index 0a93edbda..8167ae4b4 100644
 --- a/src/workerd/server/factory/BUILD.bazel
 +++ b/src/workerd/server/factory/BUILD.bazel
-@@ -27,6 +27,7 @@ wd_cc_library(
+@@ -38,6 +38,7 @@ wd_cc_library(
  wd_cc_library(
      name = "worker-factory",
      srcs = [
 +        "experimental-cpu-limit.h",
+         "lazy-compiler.c++",
          "worker-factory.c++",
          "worker-factory-actor.c++",
-         "worker-factory-impl.h",
 diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/server/factory/experimental-cpu-limit.h
 new file mode 100644
 index 000000000..b4b6d36ec
@@ -285,8 +285,21 @@ index 000000000..b4b6d36ec
 +
 +}  // namespace workerd::server
 +#endif
+diff --git a/src/workerd/server/factory/single-tenant-policy.h b/src/workerd/server/factory/single-tenant-policy.h
+index e4ca2279f..96af583b1 100644
+--- a/src/workerd/server/factory/single-tenant-policy.h
++++ b/src/workerd/server/factory/single-tenant-policy.h
+@@ -44,7 +44,7 @@ class StartupGuard: public kj::AtomicRefcounted {
+   virtual kj::Own<void> locked(v8::Isolate* isolate) const = 0;
+ };
+ 
+-class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
++class SingleTenantIsolateLimitEnforcer: public IsolateLimitEnforcer {
+  public:
+   explicit SingleTenantIsolateLimitEnforcer(kj::Maybe<size_t> heapLimit,
+       kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller,
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index adac4c8e8..a0e60662b 100644
+index 8f5024f66..bdc3257bd 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
 @@ -3,6 +3,7 @@
@@ -297,45 +310,66 @@ index adac4c8e8..a0e60662b 100644
  
  #include <workerd/api/analytics-engine.capnp.h>
  #include <workerd/api/trace.h>
-@@ -292,16 +293,25 @@ class NullIsolateLimitEnforcer final: public IsolateLimitEnforcer {
-       // In-memory-only actors: the cache never flushes to its (empty) backing storage.
-       .neverFlush = true};
-   }
--  kj::Own<void> enterStartupJs(jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>&) const override {
-+  kj::Own<void> enterStartupJs(
-+      jsg::Lock& lock, kj::OneOf<kj::Exception, kj::Duration>& result) const override {
-+#if __linux__
-+    return enterExperimentalStartupCpu(lock, result);
-+#else
-     return {};
-+#endif
-   }
-   kj::Own<void> enterStartupPython(
-       jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>&) const override {
-     return {};
-   }
-   kj::Own<void> enterDynamicImportJs(
--      jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>&) const override {
-+      jsg::Lock& lock, kj::OneOf<kj::Exception, kj::Duration>& result) const override {
-+#if __linux__
-+    return enterExperimentalStartupCpu(lock, result);
-+#else
-     return {};
-+#endif
-   }
-   kj::Own<void> enterLoggingJs(jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>&) const override {
-     return {};
-@@ -1146,8 +1156,12 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
-   }
+@@ -322,6 +323,32 @@ Worker::Actor::Id normalizeActorId(Worker::Actor::Id id) {
  
-   auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(worker), kj::mv(channels));
-+  kj::Own<LimitEnforcer> requestLimits = kj::refcounted<NullLimitEnforcer>();
+ namespace {
+ 
++// Retain the upstream memory and lazy-compiler shutdown scopes. They run after CPU
++// accounting so a shutdown or heap failure takes precedence over the CPU duration.
++class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
++ public:
++  using SingleTenantIsolateLimitEnforcer::SingleTenantIsolateLimitEnforcer;
++
++  kj::Own<void> enterStartupJs(jsg::Lock& js,
++      kj::OneOf<kj::Exception, kj::Duration>& result) const override {
++    return wrap(js, result, SingleTenantIsolateLimitEnforcer::enterStartupJs(js, result));
++  }
++  kj::Own<void> enterDynamicImportJs(jsg::Lock& js,
++      kj::OneOf<kj::Exception, kj::Duration>& result) const override {
++    return wrap(js, result, SingleTenantIsolateLimitEnforcer::enterDynamicImportJs(js, result));
++  }
++
++ private:
++  kj::Own<void> wrap(jsg::Lock& js,
++      kj::OneOf<kj::Exception, kj::Duration>& result, kj::Own<void> inner) const {
 +#if __linux__
-+  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name);
++    auto cpu = enterExperimentalStartupCpu(js, result);
++    if (cpu.get() != nullptr) return cpu.attach(kj::mv(inner));
++#endif
++    return inner;
++  }
++};
++
+ // Enables async tracing for an isolate (--async-trace, --async-trace-stacks,
+ // --async-trace-promises) and writes each of its contexts to the --async-trace file, if there is
+ // one.
+@@ -1224,7 +1251,10 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
+ 
+   auto ioChannelFactory = kj::rc<RustIoChannelFactory>(kj::addRef(worker), kj::mv(channels),
+       accessInfo.map([](kj::Own<AccessInfo>& info) { return kj::addRef(*info); }));
+-  auto limitEnforcer = makeLimitEnforcer(worker);
++  kj::Own<LimitEnforcer> limitEnforcer = makeLimitEnforcer(worker);
++#if __linux__
++  limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name);
 +#endif
    return newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
--      entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::refcounted<NullLimitEnforcer>(), {},
-+      entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::mv(requestLimits), {},
+       entrypointName.clone(), kj::mv(props), kj::mv(actor), kj::mv(limitEnforcer), {},
        kj::mv(ioChannelFactory), kj::mv(observer), worker.waitUntilTasks, true, kj::mv(workerTracer),
-       kj::mv(metadata.cfBlobJson), kj::none, kj::mv(triggerContext), IsDynamicDispatch::NO,
-       kj::mv(accessInfo), kj::mv(metadata.restoredSelfTokenFactory), metadata.fromPersistentStub,
+@@ -1928,7 +1958,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+     kj::Own<SingleTenantIsolateLimitEnforcer> limitEnforcer;
+     kj::Maybe<GuardedIsolateObserver&> guardedObserver;
+     KJ_IF_SOME(lazyInput, lazy) {
+-      limitEnforcer = kj::refcounted<SingleTenantIsolateLimitEnforcer>(
++      limitEnforcer = kj::refcounted<BudgetIsolateLimits>(
+           heapLimit, kj::mv(fulfiller), lazyInput.guard.addRef());
+       auto observer = kj::atomicRefcounted<GuardedIsolateObserver>(
+           lazyInput.guard.addRef(), kj::mv(isolateObserver));
+@@ -1936,7 +1966,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+       isolateObserver = kj::mv(observer);
+     } else {
+       limitEnforcer =
+-          kj::refcounted<SingleTenantIsolateLimitEnforcer>(heapLimit, kj::mv(fulfiller));
++          kj::refcounted<BudgetIsolateLimits>(heapLimit, kj::mv(fulfiller));
+     }
+     auto& enforcer = *limitEnforcer;
+     auto listeners = KJ_MAP(listener, spec.inbound_listeners) {

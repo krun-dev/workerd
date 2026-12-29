@@ -1,8 +1,8 @@
 diff --git a/src/workerd/api/worker-loader.c++ b/src/workerd/api/worker-loader.c++
-index 32a0c46..56b9386 100644
+index f1da13658..d9ef6e4f1 100644
 --- a/src/workerd/api/worker-loader.c++
 +++ b/src/workerd/api/worker-loader.c++
-@@ -123,6 +123,13 @@ jsg::Ref<WorkerStub> WorkerLoader::load(jsg::Lock& js, WorkerCode code) {
+@@ -122,6 +122,13 @@ jsg::Ref<WorkerStub> WorkerLoader::load(jsg::Lock& js, WorkerCode code) {
    return js.alloc<WorkerStub>(ioctx.addObject(kj::mv(isolateChannel)));
  }
  
@@ -17,10 +17,10 @@ index 32a0c46..56b9386 100644
      IoContext& ioctx,
      CompatibilityDateValidation compatDateValidation,
 diff --git a/src/workerd/api/worker-loader.h b/src/workerd/api/worker-loader.h
-index da5f4f8..613eccf 100644
+index 641833826..e3a53f8b3 100644
 --- a/src/workerd/api/worker-loader.h
 +++ b/src/workerd/api/worker-loader.h
-@@ -141,12 +141,22 @@ class WorkerLoader: public jsg::Object {
+@@ -140,12 +140,22 @@ class WorkerLoader: public jsg::Object {
    // Shortcut for `get(null, () => code)`.
    jsg::Ref<WorkerStub> load(jsg::Lock& js, WorkerCode code);
  
@@ -43,7 +43,7 @@ index da5f4f8..613eccf 100644
  
      JSG_TS_ROOT();
    }
-@@ -170,6 +180,7 @@ class WorkerLoader: public jsg::Object {
+@@ -169,6 +179,7 @@ class WorkerLoader: public jsg::Object {
  
  #define EW_WORKER_LOADER_ISOLATE_TYPES                                                             \
    api::WorkerStub, api::WorkerStub::EntrypointOptions, api::WorkerLoader,                          \
@@ -53,7 +53,7 @@ index da5f4f8..613eccf 100644
  
  }  // namespace workerd::api
 diff --git a/src/workerd/io/io-channels.h b/src/workerd/io/io-channels.h
-index 758ac82..d6001f5 100644
+index 8ba00c41a..f0c5fd142 100644
 --- a/src/workerd/io/io-channels.h
 +++ b/src/workerd/io/io-channels.h
 @@ -108,6 +108,11 @@ class TimerChannel {
@@ -67,8 +67,8 @@ index 758ac82..d6001f5 100644
 +};
  struct DynamicWorkerSource;
  
- // Each IoContext has a set of "channels" on which outgoing I/O can be initiated. All outgoing
-@@ -501,6 +506,10 @@ class IoChannelFactory: public virtual kj::Refcounted {
+ // TLS metadata associated with a logical socket. Presence of this object means the transport
+@@ -538,6 +543,10 @@ class IoChannelFactory: public virtual kj::Refcounted {
      JSG_FAIL_REQUIRE(Error, "Dynamic worker loading is not supported by this runtime.");
    }
  
@@ -80,7 +80,7 @@ index 758ac82..d6001f5 100644
    // This is used by the workerdDebugPort binding to connect to remote workerd instances.
    virtual kj::Network& getWorkerdDebugPortNetwork() {
 diff --git a/src/workerd/server/factory/experimental-memory-limit.h b/src/workerd/server/factory/experimental-memory-limit.h
-index 32c79e0..fb53f6f 100644
+index 32c79e0b8..fb53f6ffa 100644
 --- a/src/workerd/server/factory/experimental-memory-limit.h
 +++ b/src/workerd/server/factory/experimental-memory-limit.h
 @@ -69,6 +69,16 @@ class ExperimentalMemoryBudget final: public kj::Refcounted {
@@ -141,28 +141,19 @@ index 32c79e0..fb53f6f 100644
    uint64_t graceMs = 5000;
    uint requests = 0;
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 25f8c51..25cd4bc 100644
+index 10f7510ee..118a856e0 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -308,7 +308,7 @@ class NullIsolateLimitEnforcer final: public IsolateLimitEnforcer {
- #if __linux__
-     cpu = enterExperimentalStartupCpu(lock, result);
+@@ -374,7 +374,7 @@ class BudgetIsolateLimits final: public SingleTenantIsolateLimitEnforcer {
+     auto cpu = enterExperimentalStartupCpu(js, result);
+     if (cpu.get() != nullptr) inner = cpu.attach(kj::mv(inner));
  #endif
--    if (!memory->enabled()) return cpu;
-+    if (!memory->tracking()) return cpu;
-     return kj::heap<MemoryStartupScope>(*memory, lock, result, kj::mv(cpu));
-   }
-   kj::Own<void> enterStartupPython(
-@@ -321,7 +321,7 @@ class NullIsolateLimitEnforcer final: public IsolateLimitEnforcer {
- #if __linux__
-     cpu = enterExperimentalStartupCpu(lock, result);
- #endif
--    if (!memory->enabled()) return cpu;
-+    if (!memory->tracking()) return cpu;
-     return kj::heap<MemoryStartupScope>(*memory, lock, result, kj::mv(cpu));
-   }
-   kj::Own<void> enterLoggingJs(jsg::Lock&, kj::OneOf<kj::Exception, kj::Duration>&) const override {
-@@ -945,6 +945,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
+-    if (memory.get() != nullptr && memory->enabled()) {
++    if (memory.get() != nullptr && memory->tracking()) {
+       return kj::heap<MemoryStartupScope>(*memory, js, result, kj::mv(inner));
+     }
+     return inner;
+@@ -1005,6 +1005,18 @@ class RustIoChannelFactory final: public IoChannelFactory {
          loaderChannel, nameStr, kj::heap<DynamicSource>(kj::mv(fetchSource))));
    }
  
@@ -181,42 +172,43 @@ index 25f8c51..25cd4bc 100644
    kj::Network& getWorkerdDebugPortNetwork() override {
      requireDebugPort();
      return worker->factory.getImpl().network;
-@@ -1670,6 +1682,7 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
-   TRACE_EVENT("workerd", "factory_new_worker()", "name", name.cStr());
-   auto impl = kj::refcounted<CompiledWorker::Impl>(constFactory, kj::mv(name));
-   impl->isDynamic = dynamicSource != kj::none;
-+  if (impl->isDynamic) impl->memory->enableMetrics();
-   ErrorReporter errorReporter;
-   auto& options = *factory.options;
-   bool experimental = options.experimental;
-@@ -2007,6 +2020,10 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
-   return worker.getImpl().memory->enabled();
+@@ -1946,6 +1958,7 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
+ 
+   if (lazy == kj::none) {
+     impl->memory = kj::refcounted<ExperimentalMemoryBudget>(impl->name);
++    if (impl->isDynamic) impl->memory->enableMetrics();
+     KJ_REQUIRE(!impl->memory->enabled() || spec.memory_limit_mb == 0,
+         "Do not combine limits.memoryMb with WORKERD_EXPERIMENTAL_MEMORY_MB");
+   }
+@@ -2442,6 +2455,11 @@ bool worker_memory_enabled(const CompiledWorker& worker) {
+   return worker.getImpl().memory.get() != nullptr && worker.getImpl().memory->enabled();
  }
  
 +uint64_t worker_sampled_memory_bytes(const CompiledWorker& worker) {
-+  return worker.getImpl().memory->getSampledBytes();
++  auto& memory = worker.getImpl().memory;
++  return memory.get() == nullptr ? 0 : memory->getSampledBytes();
 +}
 +
  bool worker_memory_retiring(const CompiledWorker& worker) {
-   return worker.getImpl().memory->isRetiring();
+   return worker.getImpl().memory.get() != nullptr && worker.getImpl().memory->isRetiring();
  }
 diff --git a/src/workerd/server/factory/worker-factory.h b/src/workerd/server/factory/worker-factory.h
-index 68f6758..9c8350d 100644
+index 713798a4a..d3646b596 100644
 --- a/src/workerd/server/factory/worker-factory.h
 +++ b/src/workerd/server/factory/worker-factory.h
-@@ -221,6 +221,7 @@ void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const ui
+@@ -306,6 +306,7 @@ bool worker_is_idle(const CompiledWorker& worker);
+ void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle);
  void worker_unlink(const CompiledWorker& worker);
- kj::Own<CompiledWorker> worker_clone(const CompiledWorker& worker);
  bool worker_memory_enabled(const CompiledWorker& worker);
 +uint64_t worker_sampled_memory_bytes(const CompiledWorker& worker);
  bool worker_memory_retiring(const CompiledWorker& worker);
  void worker_memory_start_serving(const CompiledWorker& worker);
  kj::Promise<void> worker_memory_retire(const CompiledWorker& worker);
 diff --git a/src/workerd/server/server/bridge.rs b/src/workerd/server/server/bridge.rs
-index 7ddaa75..eb5918a 100644
+index 46ad7a05b..3c827a455 100644
 --- a/src/workerd/server/server/bridge.rs
 +++ b/src/workerd/server/server/bridge.rs
-@@ -82,6 +82,11 @@ pub mod ffi {
+@@ -145,6 +145,11 @@ pub mod ffi {
          port: u16,
      }
  
@@ -228,15 +220,15 @@ index 7ddaa75..eb5918a 100644
      /// An entrypoint the compiled worker exports. `name` is empty for the default export.
      struct EntrypointInfo {
          name: String,
-@@ -394,6 +399,7 @@ pub mod ffi {
+@@ -655,6 +660,7 @@ pub mod ffi {
+         /// unlinks the worker.
          fn worker_unlink(worker: &CompiledWorker);
-         fn worker_clone(worker: &CompiledWorker) -> KjOwn<CompiledWorker>;
          fn worker_memory_enabled(worker: &CompiledWorker) -> bool;
 +        fn worker_sampled_memory_bytes(worker: &CompiledWorker) -> u64;
          fn worker_memory_retiring(worker: &CompiledWorker) -> bool;
          fn worker_memory_start_serving(worker: &CompiledWorker);
          async fn worker_memory_retire(worker: &CompiledWorker) -> Result<()>;
-@@ -920,6 +926,10 @@ pub mod ffi {
+@@ -1443,6 +1449,10 @@ pub mod ffi {
              name: KjMaybe<&str>,
              source: KjOwn<DynamicSource>,
          ) -> Result<Box<WorkerStub>>;
@@ -248,10 +240,10 @@ index 7ddaa75..eb5918a 100644
          fn has_debug_port(self: &ChannelFactory) -> bool;
  
 diff --git a/src/workerd/server/server/loader.rs b/src/workerd/server/server/loader.rs
-index 47f1f4c..faf3be2 100644
+index 5ecdf53bb..59c47a234 100644
 --- a/src/workerd/server/server/loader.rs
 +++ b/src/workerd/server/server/loader.rs
-@@ -126,6 +126,25 @@ impl WorkerLoaderNamespace {
+@@ -156,6 +156,25 @@ impl WorkerLoaderNamespace {
              stub.unlink();
          }
      }
@@ -262,7 +254,7 @@ index 47f1f4c..faf3be2 100644
 +        self.isolates
 +            .borrow()
 +            .iter()
-+            .filter_map(|(id, stub)| {
++            .filter_map(|(id, (_, stub))| {
 +                let Some(Ok(service)) = stub.startup.peek() else {
 +                    return None;
 +                };
@@ -278,21 +270,22 @@ index 47f1f4c..faf3be2 100644
  
  /// A loaded dynamic worker. The runtime's `WorkerStubChannel`.
 diff --git a/src/workerd/server/server/worker.rs b/src/workerd/server/server/worker.rs
-index 2df705d..f862389 100644
+index 06fc05dc8..2b5b29485 100644
 --- a/src/workerd/server/server/worker.rs
 +++ b/src/workerd/server/server/worker.rs
-@@ -778,6 +778,10 @@ impl WorkerService {
-         ffi::worker_memory_retiring(&self.worker.borrow())
+@@ -1134,6 +1134,11 @@ impl WorkerService {
+                 .is_some_and(|config| config.lazy)
      }
  
 +    pub(crate) fn sampled_memory_bytes(&self) -> u64 {
-+        ffi::worker_sampled_memory_bytes(&self.worker.borrow())
++        self.current_compiled()
++            .map_or(0, |worker| ffi::worker_sampled_memory_bytes(&worker))
 +    }
 +
-     fn reload_after_memory_retirement(
-         self: &Rc<Self>,
-     ) -> Result<Shared<LocalBoxFuture<'static, Result<()>>>> {
-@@ -1300,4 +1304,16 @@ impl ChannelFactory {
+     /// Returns the live compiled isolate without mutating LRU order.
+     fn current_compiled(&self) -> Option<Rc<KjOwn<ffi::CompiledWorker>>> {
+         match &*self.worker.borrow() {
+@@ -2191,6 +2196,18 @@ impl ChannelFactory {
      pub(crate) fn has_debug_port(&self) -> bool {
          self.0.has_debug_port
      }
@@ -309,3 +302,5 @@ index 2df705d..f862389 100644
 +        Ok(loader.memory_usage())
 +    }
  }
+ 
+ /// See `bench_clock_now` in bridge.rs.

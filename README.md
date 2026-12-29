@@ -2,6 +2,8 @@
 
 基于官方 [Cloudflare workerd](https://github.com/cloudflare/workerd)，以尽量少的改动满足部署需求。官方源码通过 submodule 固定版本，所需改动以补丁维护。
 
+当前基线为 [v1.20261225.1](https://github.com/cloudflare/workerd/releases/tag/v1.20261225.1)。从兼容日期 `2026-12-22` 起，官方默认支持 `redirect: "error"`。更早的日期需显式启用 `fetch_redirect_error`，仅启用 `nodejs_compat` 不会改变这一行为。
+
 ## 已实现能力
 
 资源限制扩展复用 workerd 的限额与生命周期接口；CPU 指标通过请求观察器和 streaming tail 输出。CPU 和内存预算均为实验性能力，默认关闭，可以单独或同时启用。
@@ -22,6 +24,8 @@
 以上描述当前 `main` 的能力。内存预算尚未包含在 `v1.20260920.1-krun.0` 的已发布二进制中；各版本包含的改动见 [CHANGES.md](CHANGES.md)。
 
 ## 配置与运行
+
+如需超限后立即终止实例，可直接配置官方的 `limits.memoryMb`。如需等待在途请求完成，请使用下面的实验性内存预算。两种内存上限互斥，详见[内存策略](docs/memory-limit.md)。
 
 进程中的各 Worker 默认使用相同的预算配置，分别计量。可单独指定一个受信任的静态服务入口，按每轮 JS 执行限制 CPU。
 

@@ -5,6 +5,12 @@ const config :W.Config = (
       modules = .modules,
       compatibilityDate = "2026-09-28",
       compatibilityFlags = ["fetch_redirect_error"],
+      globalOutbound = (name = "current", entrypoint = "Origin"),
+      bindings = [(name = "enabled", json = "true")]
+    )),
+    (name = "current", worker = (
+      modules = .modules,
+      compatibilityDate = "2026-12-22",
       globalOutbound = (name = "default", entrypoint = "Origin"),
       bindings = [(name = "enabled", json = "true")]
     )),

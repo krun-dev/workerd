@@ -1,5 +1,5 @@
 diff --git a/src/workerd/server/factory/experimental-cpu-limit.h b/src/workerd/server/factory/experimental-cpu-limit.h
-index d67f8f4..d4be055 100644
+index d67f8f4fe..d4be0556c 100644
 --- a/src/workerd/server/factory/experimental-cpu-limit.h
 +++ b/src/workerd/server/factory/experimental-cpu-limit.h
 @@ -11,6 +11,7 @@
@@ -130,50 +130,49 @@ index d67f8f4..d4be055 100644
  
  }  // namespace workerd::server
 diff --git a/src/workerd/server/factory/worker-factory-impl.h b/src/workerd/server/factory/worker-factory-impl.h
-index 607477e..ff9e26c 100644
+index 9c3317f14..474a51e07 100644
 --- a/src/workerd/server/factory/worker-factory-impl.h
 +++ b/src/workerd/server/factory/worker-factory-impl.h
-@@ -197,6 +197,9 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
-   kj::Vector<kj::Rc<IoChannelFactory::RpcChannel>> rpcChannels;
-   kj::Maybe<kj::String> accessBlobHeader;
+@@ -176,6 +176,9 @@ struct WorkerProgram {
+   // Only eager programs may own the event-loop-local retirement state.
+   kj::Own<ExperimentalMemoryBudget> memory;
    bool isDynamic = false;
 +#if __linux__
 +  kj::Vector<kj::String> cpuTurnEntrypoints;
 +#endif
  
+   kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
    kj::Maybe<kj::Own<const Worker>> worker;
-   // Held from compilation until `worker_set_ctx_exports()` fills the object in; none for a worker
 diff --git a/src/workerd/server/factory/worker-factory.c++ b/src/workerd/server/factory/worker-factory.c++
-index 25cd4bc..15e9649 100644
+index 118a856e0..30cc7913f 100644
 --- a/src/workerd/server/factory/worker-factory.c++
 +++ b/src/workerd/server/factory/worker-factory.c++
-@@ -1200,7 +1200,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
-   kj::Own<LimitEnforcer> requestLimits =
-       kj::refcounted<NullLimitEnforcer>(kj::addRef(*worker.memory));
+@@ -1302,7 +1302,9 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
+       accessInfo.map([](kj::Own<AccessInfo>& info) { return kj::addRef(*info); }));
+   kj::Own<LimitEnforcer> limitEnforcer = makeLimitEnforcer(worker);
  #if __linux__
--  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name);
+-  limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name);
 +  const bool perTurn = actor == kj::none &&
 +      matchesCpuTurnEntrypoint(worker.cpuTurnEntrypoints, entrypointName);
-+  requestLimits = wrapExperimentalCpuLimiter(kj::mv(requestLimits), worker.name, perTurn);
++  limitEnforcer = wrapExperimentalCpuLimiter(kj::mv(limitEnforcer), worker.name, perTurn);
  #endif
    auto memoryObserver = kj::addRef(*observer);
    auto entrypoint = newWorkerEntrypoint(threadContext, kj::atomicAddRef(worker.getWorker()),
-@@ -1683,6 +1685,18 @@ kj::Promise<kj::Own<CompiledWorker>> compileWorker(const WorkerFactory& constFac
-   auto impl = kj::refcounted<CompiledWorker::Impl>(constFactory, kj::mv(name));
-   impl->isDynamic = dynamicSource != kj::none;
-   if (impl->isDynamic) impl->memory->enableMetrics();
+@@ -1873,6 +1875,17 @@ PreparedWorker prepareConfigWorker(
+   auto& impl = *prepared.program;
+   impl.name = kj::str(spec.name);
+   impl.isDynamic = false;
 +#if __linux__
-+  // Only operator-configured services qualify. Never trust a WorkerLoader
-+  // name, a JavaScript export alone or a request header to select this policy.
-+  if (!impl->isDynamic && configService != kj::none) {
++  // Only a configured service can opt in. Dynamic worker names are untrusted.
++  {
 +    auto service = std::getenv("WORKERD_EXPERIMENTAL_CPU_TURN_SERVICE");
 +    auto entrypoint = std::getenv("WORKERD_EXPERIMENTAL_CPU_TURN_ENTRYPOINT");
-+    if (service != nullptr && *service != '\0' && impl->name == kj::StringPtr(service) &&
++    if (service != nullptr && *service != '\0' && impl.name == kj::StringPtr(service) &&
 +        entrypoint != nullptr && *entrypoint != '\0') {
-+      impl->cpuTurnEntrypoints = parseCpuTurnEntrypoints(entrypoint);
++      impl.cpuTurnEntrypoints = parseCpuTurnEntrypoints(entrypoint);
 +    }
 +  }
 +#endif
-   ErrorReporter errorReporter;
    auto& options = *factory.options;
-   bool experimental = options.experimental;
+ 
+   config::Config::Reader config;

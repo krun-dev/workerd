@@ -4,11 +4,11 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
-      amd64) bazel_arch=x86_64; checksum=7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c ;; \
-      arm64) bazel_arch=arm64; checksum=10ba9cb76d4ee748d274dcc2981992bb12b74a203dc41a9c2eceeb8f29359366 ;; \
+      amd64) bazel_arch=x86_64; checksum=f7d70d1e2a3d34957b5dfe9c6af5951d86067c3ae0da424bbd8418c01fad7685 ;; \
+      arm64) bazel_arch=arm64; checksum=5d9b8944bccfe51e6de6926299f3f66a7032d02fd8c946a91caf9f3969ed18f1 ;; \
       *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac \
-    && curl -fL "https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-$bazel_arch" -o /usr/local/bin/bazel \
+    && curl -fL "https://releases.bazel.build/9.4.0/release/bazel-9.4.0-linux-$bazel_arch" -o /usr/local/bin/bazel \
     && echo "$checksum  /usr/local/bin/bazel" | sha256sum -c - \
     && chmod +x /usr/local/bin/bazel
 WORKDIR /work
