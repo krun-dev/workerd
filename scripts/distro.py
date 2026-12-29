@@ -128,42 +128,55 @@ def build():
     docker_arch, machine, _ = native_arch()
     prepare()
     bazel_version = (UPSTREAM / '.bazelversion').read_text().strip()
-    image = os.environ.get('WORKERD_BUILD_IMAGE', f'workerd-builder:ubuntu24-bazel{bazel_version}-{docker_arch}')
-    if 'WORKERD_BUILD_IMAGE' not in os.environ:
-        run(['docker', 'build', '--platform', f'linux/{docker_arch}', '-f', 'docker/Dockerfile.build', '-t', image, 'docker'])
-    image_id = output(['docker', 'image', 'inspect', '--format', '{{.Id}}', image])
+    native = os.environ.get('WORKERD_BUILD_NATIVE') == '1'
+    if native:
+        if platform.system() != 'Linux' or output(['bazel', '--version']) != f'bazel {bazel_version}':
+            raise RuntimeError(f'Native builds require Linux and Bazel {bazel_version}.')
+        image = 'native'
+        image_id = 'sha256:' + sha(shutil.which('bazel'))
+    else:
+        image = os.environ.get('WORKERD_BUILD_IMAGE', f'workerd-builder:ubuntu24-bazel{bazel_version}-{docker_arch}')
+        if 'WORKERD_BUILD_IMAGE' not in os.environ:
+            run(['docker', 'build', '--platform', f'linux/{docker_arch}', '-f', 'docker/Dockerfile.build', '-t', image, 'docker'])
+        image_id = output(['docker', 'image', 'inspect', '--format', '{{.Id}}', image])
     cache = Path(os.environ.get('WORKERD_BUILD_CACHE', str(BUILD / 'cache'))).resolve()
     cache.mkdir(parents=True, exist_ok=True)
     jobs = int(os.environ.get('WORKERD_BUILD_JOBS', '4'))
     memory = int(os.environ.get('WORKERD_BUILD_MEMORY_MB', '8000'))
     if jobs < 1 or memory < 1024:
         raise RuntimeError('Use positive jobs and at least 1024 MiB build memory.')
-    flags = ['--repository_cache=/cache/repository',
+    cache_root = cache if native else Path('/cache')
+    flags = [f'--repository_cache={cache_root}/repository',
              '--config=release_linux', '--strip=always',
              '--@v8//:v8_enable_pointer_compression_shared_cage=False',
              f'--jobs={jobs}', f'--local_resources=memory={memory}']
     if os.environ.get('WORKERD_BUILD_ACTION_CACHE') == '1':
-        flags.append('--disk_cache=/cache/actions')
+        flags.append(f'--disk_cache={cache_root}/actions')
     flags.append(TARGET)
-    network = os.environ.get('WORKERD_BUILD_NETWORK', 'bridge')
-    proxy_args = []
-    for key in ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
-                'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']:
-        if key in os.environ:
-            proxy_args += ['-e', key]  # Pass by name so credentials never appear in command logs.
-    run(['docker', 'run', '--rm', f'--platform=linux/{docker_arch}',
-         '--network', network, *proxy_args,
-         '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
-         '-v', f'{ROOT}:/repo', '-v', f'{cache}:/cache',
-         '-w', '/repo/.build/workerd', image,
-         'bazel', '--output_user_root=/cache/bazel', '--batch', 'build', *flags])
-    # bazel-bin is a symlink into a container path. Copy the binary while that path is mounted.
     staged_binary = BUILD / 'workerd-release.new'
     staged_binary.unlink(missing_ok=True)
-    run(['docker', 'run', '--rm', f'--platform=linux/{docker_arch}',
-         '--user', f'{os.getuid()}:{os.getgid()}',
-         '-v', f'{ROOT}:/repo', '-v', f'{cache}:/cache', image,
-         'cp', '/repo/.build/workerd/bazel-bin/src/workerd/server/workerd', '/repo/.build/workerd-release.new'])
+    if native:
+        network = 'native'
+        run(['bazel', f'--output_user_root={cache}/bazel', '--batch', 'build', *flags], cwd=SOURCE)
+        shutil.copyfile(SOURCE / 'bazel-bin/src/workerd/server/workerd', staged_binary)
+    else:
+        network = os.environ.get('WORKERD_BUILD_NETWORK', 'bridge')
+        proxy_args = []
+        for key in ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+                    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']:
+            if key in os.environ:
+                proxy_args += ['-e', key]  # Pass by name so credentials never appear in command logs.
+        run(['docker', 'run', '--rm', f'--platform=linux/{docker_arch}',
+             '--network', network, *proxy_args,
+             '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
+             '-v', f'{ROOT}:/repo', '-v', f'{cache}:/cache',
+             '-w', '/repo/.build/workerd', image,
+             'bazel', '--output_user_root=/cache/bazel', '--batch', 'build', *flags])
+        # bazel-bin is a symlink into a container path. Copy the binary while that path is mounted.
+        run(['docker', 'run', '--rm', f'--platform=linux/{docker_arch}',
+             '--user', f'{os.getuid()}:{os.getgid()}',
+             '-v', f'{ROOT}:/repo', '-v', f'{cache}:/cache', image,
+             'cp', '/repo/.build/workerd/bazel-bin/src/workerd/server/workerd', '/repo/.build/workerd-release.new'])
     binary = BUILD / 'workerd-release'
     staged_binary.chmod(0o755)
     staged_binary.replace(binary)
