@@ -70,7 +70,7 @@ def inputs():
         raise RuntimeError('Empty patch series.')
     files = ['scripts/distro.py', 'scripts/versioning.py', 'docker/Dockerfile.build',
              'tests/integration.py', 'tests/memory_integration.py', 'tests/loader_memory_integration.py',
-             'tests/cpu_metrics_integration.py']
+             'tests/cpu_metrics_integration.py', 'tests/memory_metrics_integration.py']
     files += [str(p.relative_to(ROOT)) for p in sorted((ROOT / 'tests/fixtures').iterdir()) if p.is_file()]
     return {'version': version, 'upstream_version': upstream_version,
             'upstream_commit': commit, 'bazel_version': bazel_version, 'patches': patches,
@@ -122,6 +122,11 @@ def native_arch():
     if arch in ('aarch64', 'arm64'):
         return 'arm64', 'aarch64', 'arm64'
     raise RuntimeError(f'Unsupported build architecture: {arch}')
+
+
+def published_flags(flags):
+    # Cache directories are local to the build host and do not affect the binary.
+    return [flag for flag in flags if not flag.startswith(('--repository_cache=', '--disk_cache='))]
 
 
 def build():
@@ -182,7 +187,7 @@ def build():
     staged_binary.replace(binary)
     data = json.loads((BUILD / 'inputs.json').read_text())
     data.update({'binary_sha256': sha(binary), 'build_image': image, 'build_image_id': image_id,
-                 'bazel_flags': flags, 'platform': f'linux-{machine}',
+                 'bazel_flags': published_flags(flags), 'platform': f'linux-{machine}',
                  'build_network': network,
                  'libc_baseline': 'upstream-pinned Linux sysroot',
                  'distro_commit': output(['git', 'rev-parse', 'HEAD']),
@@ -250,7 +255,13 @@ def test(binary=None):
                                    'loader_memory_checks': loader_memory['checks'],
                                    'cpu_metrics_checks': cpu_metrics['checks'],
                                    'memory_metrics_checks': memory_metrics['checks'],
-                                   'kernel': platform.release()})
+                                   'kernel': platform.release().split('-', 1)[0]})
+
+
+def archive_member(info):
+    info.uid = info.gid = 0
+    info.uname = info.gname = ''
+    return info
 
 
 def package():
@@ -284,7 +295,7 @@ def package():
         write_json(stage / 'build-info.json', build_data)
         write_json(stage / 'test-info.json', tests)
         with tarfile.open(dist / f'{name}.tar.gz', 'w:gz') as archive:
-            archive.add(stage, arcname=name)
+            archive.add(stage, arcname=name, filter=archive_member)
     shutil.copy2(BUILD / 'build.json', dist / f'{name}.build-info.json')
     shutil.copy2(BUILD / 'test.json', dist / f'{name}.test-info.json')
     # Match upstream's directly downloadable gzip-compressed Linux executable.

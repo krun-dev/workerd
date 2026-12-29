@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,11 @@ import distro
 
 
 class PackageTests(unittest.TestCase):
+    def test_published_flags_omit_host_cache_directories(self):
+        flags = ['--repository_cache=/private/build/cache', '--config=release_linux',
+                 '--disk_cache=/private/build/actions', distro.TARGET]
+        self.assertEqual(distro.published_flags(flags), ['--config=release_linux', distro.TARGET])
+
     def test_native_architectures_and_unsupported_hosts(self):
         for value, expected in [
                 ('x86_64', ('amd64', 'x86_64', '64')),
@@ -55,6 +61,10 @@ class PackageTests(unittest.TestCase):
                     patch.object(distro, 'output', side_effect=lambda args: 'abc' if args[1] == 'rev-parse' else ''):
                 distro.package()
                 self.assertEqual(gzip.decompress((root / f'dist/workerd-linux-{arch[2]}.gz').read_bytes()), binary)
+                with tarfile.open(next((root / 'dist').glob('*.tar.gz'))) as archive:
+                    for member in archive:
+                        self.assertEqual((member.uid, member.gid, member.uname, member.gname),
+                                         (0, 0, '', ''))
                 manifest = next((root / 'dist').glob('*.sha256'))
                 entries = [line.split() for line in manifest.read_text().splitlines()]
                 self.assertEqual(len(entries), 4)
