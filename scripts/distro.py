@@ -239,6 +239,9 @@ def test(binary=None):
     # Tests address only local Workers, even when dependency downloads need a proxy.
     env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1,localhost'
     run([binary, 'test', directory / 'redirect.capnp'], env=env)
+    # Exercise the same handlers through the memory budget and WebSocket revocation wrappers.
+    run([binary, 'test', directory / 'redirect.capnp'],
+        env={**env, 'WORKERD_EXPERIMENTAL_MEMORY_MB': '128'})
     run([binary, 'test', '--experimental', directory / 'native-memory.capnp'], env=env)
     run([sys.executable, directory / 'integration.py', binary], env=env)
     results = json.loads((directory / 'results.json').read_text())

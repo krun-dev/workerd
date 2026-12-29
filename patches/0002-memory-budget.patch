@@ -1,3 +1,17 @@
+diff --git a/src/workerd/io/worker-interface.c++ b/src/workerd/io/worker-interface.c++
+index 309cbfe738d8c1cbdff5ba4e14f5a746dcef909a..bfaf0f5cb02a4958df7cc9452d46cbf6b54e4cd6 100644
+--- a/src/workerd/io/worker-interface.c++
++++ b/src/workerd/io/worker-interface.c++
+@@ -279,6 +279,9 @@ class RevocableWebSocketWorkerInterface final: public WorkerInterface {
+   kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override;
+   kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override;
+   kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) override;
++  kj::Promise<bool> test() override {
++    return worker.test();
++  }
+   kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override;
+ 
+  private:
 diff --git a/src/workerd/server/factory/BUILD.bazel b/src/workerd/server/factory/BUILD.bazel
 index 8167ae4b453c7ae556a4b27da1e8e7e51c5e53e8..a4bb4532e414de77dc752824524e8d7f3df5425f 100644
 --- a/src/workerd/server/factory/BUILD.bazel

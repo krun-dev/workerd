@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Forward test handlers through the revocable WebSocket wrapper when isolate memory budgets are enabled. Run the redirect suite with and without a memory budget.
+
 - Consolidate the patch series into CPU budgets, memory budgets and resource metrics. Verify each topic against its source tree when regenerating patches.
 
 - Update the official workerd submodule to [v1.20261225.1](https://github.com/cloudflare/workerd/releases/tag/v1.20261225.1) and Bazel to 9.4.0. Use upstream V8 16.1.169.4 and redirect handling. The `error` redirect mode is on by default from compatibility date 2026-12-22. Earlier dates require `fetch_redirect_error`.
