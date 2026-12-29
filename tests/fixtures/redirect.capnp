@@ -4,7 +4,7 @@ const config :W.Config = (
     (name = "opt-in", worker = (
       modules = .modules,
       compatibilityDate = "2026-09-28",
-      compatibilityFlags = ["fetch_redirect_error"],
+      compatibilityFlags = ["nodejs_compat", "fetch_redirect_error"],
       globalOutbound = (name = "current", entrypoint = "Origin"),
       bindings = [(name = "enabled", json = "true")]
     )),
@@ -17,6 +17,7 @@ const config :W.Config = (
     (name = "default", worker = (
       modules = .modules,
       compatibilityDate = "2026-09-28",
+      compatibilityFlags = ["nodejs_compat"],
       globalOutbound = (name = "opt-in", entrypoint = "Origin"),
       bindings = [(name = "enabled", json = "false")]
     ))

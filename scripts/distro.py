@@ -224,6 +224,7 @@ def test(binary=None):
     # Tests address only local Workers, even when dependency downloads need a proxy.
     env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1,localhost'
     run([binary, 'test', directory / 'redirect.capnp'], env=env)
+    run([binary, 'test', '--experimental', directory / 'native-memory.capnp'], env=env)
     run([sys.executable, directory / 'integration.py', binary], env=env)
     results = json.loads((directory / 'results.json').read_text())
     if len(results['checks']) != 20 or not all(results['checks'].values()):
