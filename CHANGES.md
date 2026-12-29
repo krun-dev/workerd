@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Backport [Cloudflare workerd #8973](https://github.com/cloudflare/workerd/pull/8973). Enable `fetch_redirect_error` to support `redirect: "error"` on the pinned release. Existing compatibility dates retain their original behavior without the flag.
+
 - Allow explicitly selected named entrypoints (comma-separated) on a static service to renew their CPU budget between event-loop turns. Preserve cumulative CPU metrics and request-wide enforcement for dynamically loaded Workers.
 - Update V8 from 15.8.62.5 to 15.8.62.112 for upstream security fixes. Keep the workerd release and resource controls unchanged.
 - Route new requests for a named dynamic Worker to a replacement isolate while accepted requests, response streams, and background tasks finish on the memory-retired isolate. Keep memory retirement to two live generations per name.

@@ -223,6 +223,13 @@ def test(binary=None):
             del env[key]
     # Tests address only local Workers, even when dependency downloads need a proxy.
     env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1,localhost'
+    # The upstream Bazel test harness supplies a date. Pin one explicitly for standalone tests.
+    redirect_tests = SOURCE / 'src/workerd/api/tests'
+    config = (redirect_tests / 'fetch-redirect-test.wd-test').read_text()
+    config = config.replace('modules = .modules,', 'modules = .modules, compatibilityDate = "2026-09-28",')
+    (directory / 'redirect.capnp').write_text(config)
+    shutil.copy2(redirect_tests / 'fetch-redirect-test.js', directory)
+    run([binary, 'test', directory / 'redirect.capnp', '--experimental'], env=env)
     run([sys.executable, directory / 'integration.py', binary], env=env)
     results = json.loads((directory / 'results.json').read_text())
     if len(results['checks']) != 20 or not all(results['checks'].values()):

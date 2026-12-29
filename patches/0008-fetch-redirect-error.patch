@@ -1,0 +1,338 @@
+Backport https://github.com/cloudflare/workerd/pull/8973 (82592e0c6).
+Use the next available compatibility field on the pinned release and retain its WPT flags.
+
+diff --git a/src/workerd/api/http.c++ b/src/workerd/api/http.c++
+index 0dc559756..900e3456c 100644
+--- a/src/workerd/api/http.c++
++++ b/src/workerd/api/http.c++
+@@ -37,6 +37,21 @@
+ namespace workerd::api {
+ 
+ namespace {
++Request::Redirect parseRedirect(jsg::Lock& js, kj::StringPtr value) {
++  KJ_IF_SOME(redirect, Request::tryParseRedirect(value)) {
++    return redirect;
++  }
++  if (FeatureFlags::get(js).getFetchRedirectError()) {
++    // Only "follow" and "manual" ignore case for compatibility; "error" follows the Fetch spec.
++    if (value == "error"_kj) return Request::Redirect::ERROR;
++    JSG_FAIL_REQUIRE(
++        TypeError, "Invalid redirect value, must be one of \"follow\", \"manual\", or \"error\".");
++  }
++  JSG_FAIL_REQUIRE(TypeError,
++      "Invalid redirect value. Use \"follow\" or \"manual\". To use \"error\", enable the "
++      "fetch_redirect_error compatibility flag.");
++}
++
+ Request::CacheMode getCacheModeFromName(kj::StringPtr value) {
+   if (value == "no-store") return Request::CacheMode::NOSTORE;
+   if (value == "no-cache") return Request::CacheMode::NOCACHE;
+@@ -486,10 +501,7 @@ jsg::Ref<Request> Request::constructor(
+         }
+ 
+         KJ_IF_SOME(r, initDict.redirect) {
+-          redirect = JSG_REQUIRE_NONNULL(Request::tryParseRedirect(r), TypeError,
+-              "Invalid redirect value, must be one of \"follow\" or \"manual\" (\"error\" won't be "
+-              "implemented since it does not make sense at the edge; use \"manual\" and check the "
+-              "response status code).");
++          redirect = parseRedirect(js, r);
+         }
+ 
+         KJ_IF_SOME(c, initDict.cache) {
+@@ -575,6 +587,8 @@ kj::StringPtr Request::getRedirect() {
+       return "follow";
+     case Redirect::MANUAL:
+       return "manual";
++    case Redirect::ERROR:
++      return "error";
+   }
+ 
+   KJ_UNREACHABLE;
+@@ -795,9 +809,9 @@ void Request::serialize(jsg::Lock& js,
+       return kj::mv(stream);
+     }),
+ 
+-    // "manual" is the default for `redirect`, so only encode if it's not that.
+-    .redirect = redirect == Redirect::MANUAL ? kj::str(getRedirect())
+-                                              : kj::Maybe<kj::String>(kj::none),
++    // The deserializing constructor defaults to "follow".
++    .redirect = redirect == Redirect::FOLLOW ? kj::Maybe<kj::String>(kj::none)
++                                             : kj::str(getRedirect()),
+ 
+     // We have to ignore .fetcher for serialization. We can't simply fail if a fetcher is present
+     // because requests received by the top-level fetch handler actually have .fetcher set to
+@@ -2065,21 +2079,26 @@ jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
+         kj::mv(response.body), kj::mv(cancellation.canceler), kj::mv(cancellation.registration));
+   }
+ 
+-  if (isRedirectStatusCode(response.statusCode) &&
+-      jsRequest->getRedirectEnum() == Request::Redirect::FOLLOW) {
+-    KJ_IF_SOME(l, response.headers->get(kj::HttpHeaderId::LOCATION)) {
+-      // Pump the response body to a singleton null stream before following the redirect.
+-      auto& ioContext = IoContext::current();
+-      return ioContext.awaitIo(js,
+-          response.body->pumpTo(getGlobalNullOutputStream()).ignoreResult().attach(kj::mv(response.body)),
+-          [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
+-           status = response.statusCode, location = kj::str(l), callStart](jsg::Lock& js) mutable {
+-        return handleHttpRedirectResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
+-            status, kj::mv(location), callStart);
+-      });
+-    } else {
+-      // No Location header. That's OK, we just return the response as is.
+-      // See https://fetch.spec.whatwg.org/#http-redirect-fetch step 2.
++  if (isRedirectStatusCode(response.statusCode)) {
++    switch (jsRequest->getRedirectEnum()) {
++      case Request::Redirect::ERROR:
++        return js.rejectedPromise<jsg::Ref<Response>>(
++            js.typeError("Received a redirect response with redirect mode set to \"error\"."));
++      case Request::Redirect::FOLLOW:
++        KJ_IF_SOME(location, response.headers->get(kj::HttpHeaderId::LOCATION)) {
++          // Pump the response body to a singleton null stream before following the redirect.
++          auto& ioContext = IoContext::current();
++          return ioContext.awaitIo(js,
++              response.body->pumpTo(getGlobalNullOutputStream()).ignoreResult().attach(kj::mv(response.body)),
++              [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
++               status = response.statusCode, location = kj::str(location), callStart](jsg::Lock& js) mutable {
++            return handleHttpRedirectResponse(js, kj::mv(fetcher), kj::mv(jsRequest), kj::mv(urlList),
++                status, kj::mv(location), callStart);
++          });
++        }
++        break;
++      case Request::Redirect::MANUAL:
++        break;
+     }
+   }
+ 
+diff --git a/src/workerd/api/http.h b/src/workerd/api/http.h
+index 2483caea6..1d781d1fb 100644
+--- a/src/workerd/api/http.h
++++ b/src/workerd/api/http.h
+@@ -811,8 +811,8 @@ class Request final: public Body {
+  public:
+   enum class Redirect {
+     FOLLOW,
+-    MANUAL
+-    // Note: error mode doesn't make sense for us.
++    MANUAL,
++    ERROR,
+   };
+   static kj::Maybe<Redirect> tryParseRedirect(kj::StringPtr redirect);
+ 
+diff --git a/src/workerd/api/tests/BUILD.bazel b/src/workerd/api/tests/BUILD.bazel
+index b0e775a18..1f588985d 100644
+--- a/src/workerd/api/tests/BUILD.bazel
++++ b/src/workerd/api/tests/BUILD.bazel
+@@ -1835,10 +1835,7 @@ wd_test(
+ 
+ wd_test(
+     src = "fetch-redirect-test.wd-test",
+-    args = [
+-        "--experimental",
+-        "fetch-redirect-test",
+-    ],
++    args = ["--experimental"],
+     data = ["fetch-redirect-test.js"],
+ )
+ 
+diff --git a/src/workerd/api/tests/fetch-redirect-test.js b/src/workerd/api/tests/fetch-redirect-test.js
+index 2dfc78fab..e141b98f5 100644
+--- a/src/workerd/api/tests/fetch-redirect-test.js
++++ b/src/workerd/api/tests/fetch-redirect-test.js
+@@ -4,10 +4,28 @@
+ import { WorkerEntrypoint } from 'cloudflare:workers';
+ import assert from 'node:assert';
+ 
++let destinationHits = 0;
++
+ export class Server extends WorkerEntrypoint {
++  makeRequest(redirect) {
++    return new Request('https://origin.example/', { redirect });
++  }
++
+   async fetch(req) {
+-    const endpoint = new URL(req.url).pathname;
+-    switch (endpoint) {
++    const { pathname, searchParams } = new URL(req.url);
++    switch (pathname) {
++      case '/status':
++        return new Response(null, {
++          status: Number(searchParams.get('code')),
++          headers: searchParams.has('location')
++            ? { Location: 'https://other.example/destination' }
++            : {},
++        });
++      case '/destination':
++        ++destinationHits;
++        return new Response('arrived');
++      case '/destination-hits':
++        return Response.json(destinationHits);
+       case '/echo-authorization':
+         return new Response(
+           req.headers.get('authorization') ?? '<not provided>'
+@@ -25,21 +43,74 @@ export class Server extends WorkerEntrypoint {
+ }
+ 
+ export const sameOriginRedirectPreservesAuthorization = {
+-  async test(ctrl, env, ctx) {
+-    const res = await env.Server.fetch(
+-      'http://api.example.com/redirect-same-origin',
+-      { headers: { Authorization: 's00persecret' } }
+-    );
++  async test() {
++    const res = await fetch('http://api.example.com/redirect-same-origin', {
++      headers: { Authorization: 's00persecret' },
++    });
+     assert.strictEqual(await res.text(), 's00persecret');
+   },
+ };
+ 
+ export const crossOriginRedirectStripsAuthorization = {
+-  async test(ctrl, env, ctx) {
+-    const res = await env.Server.fetch(
+-      'http://api.example.com/redirect-cross-origin',
+-      { headers: { Authorization: 's00persecret' } }
+-    );
++  async test() {
++    const res = await fetch('http://api.example.com/redirect-cross-origin', {
++      headers: { Authorization: 's00persecret' },
++    });
+     assert.strictEqual(await res.text(), '<not provided>');
+   },
+ };
++
++export const redirectError = {
++  async test(ctrl, env) {
++    const url = 'https://origin.example/status';
++    const init = { redirect: 'error' };
++    assert.throws(() => new Request(url, { redirect: 'ERROR' }), TypeError);
++    if (!env.errorEnabled) {
++      const legacyError = {
++        name: 'TypeError',
++        message:
++          'Invalid redirect value. Use "follow" or "manual". To use "error", enable the ' +
++          'fetch_redirect_error compatibility flag.',
++      };
++      for (const redirect of ['error', 'invalid']) {
++        assert.throws(() => new Request(url, { redirect }), legacyError);
++        await assert.rejects(fetch(url, { redirect }), legacyError);
++      }
++      for (const redirect of ['follow', 'manual']) {
++        assert.strictEqual(
++          (await env.peer.makeRequest(redirect)).redirect,
++          redirect
++        );
++      }
++      await assert.rejects(() => env.peer.makeRequest('error'), legacyError);
++      return;
++    }
++
++    const request = new Request(`${url}?code=200`, init);
++    assert.strictEqual(request.redirect, 'error');
++    assert.strictEqual(request.clone().redirect, 'error');
++    assert.strictEqual(new Request(request).redirect, 'error');
++    assert.strictEqual(structuredClone(request).redirect, 'error');
++    assert.strictEqual((await fetch(request)).status, 200);
++
++    for (const code of [301, 302, 303, 307, 308]) {
++      for (const suffix of ['', '&location']) {
++        await assert.rejects(
++          fetch(`${url}?code=${code}${suffix}`, init),
++          TypeError
++        );
++      }
++    }
++    const hits = await fetch('https://other.example/destination-hits');
++    assert.strictEqual(await hits.json(), 0);
++
++    for (const code of [300, 304, 305, 306, 404]) {
++      const response = await fetch(`${url}?code=${code}&location`, init);
++      assert.strictEqual(response.status, code);
++    }
++    const manual = await fetch(`${url}?code=302&location`, {
++      redirect: 'manual',
++    });
++    assert.strictEqual(manual.status, 302);
++  },
++};
+diff --git a/src/workerd/api/tests/fetch-redirect-test.wd-test b/src/workerd/api/tests/fetch-redirect-test.wd-test
+index 05e655be5..b61df405c 100644
+--- a/src/workerd/api/tests/fetch-redirect-test.wd-test
++++ b/src/workerd/api/tests/fetch-redirect-test.wd-test
+@@ -1,21 +1,25 @@
+ using Workerd = import "/workerd/workerd.capnp";
+ 
+-# The worker is instantiated twice so that the bindings below cross an isolate boundary.
+-# Only the first service's test() runs; see the filter argument in BUILD.bazel.
+ const unitTests :Workerd.Config = (
+   services = [
+-    ( name = "fetch-redirect-test", worker = .worker ),
+-    ( name = "fetch-redirect-test-target", worker = .worker )
++    (name = "standard", worker = (
++      modules = .modules,
++      compatibilityFlags = ["nodejs_compat", "strip_authorization_on_cross_origin_redirect", "experimental", "fetch_redirect_error"],
++      globalOutbound = (name = "legacy", entrypoint = "Server"),
++      bindings = [(name = "errorEnabled", json = "true")],
++    )),
++    (name = "legacy", worker = (
++      modules = .modules,
++      compatibilityFlags = ["nodejs_compat", "strip_authorization_on_cross_origin_redirect", "experimental", "no_fetch_redirect_error"],
++      globalOutbound = (name = "standard", entrypoint = "Server"),
++      bindings = [
++        (name = "errorEnabled", json = "false"),
++        (name = "peer", service = (name = "standard", entrypoint = "Server")),
++      ],
++    )),
+   ]
+ );
+ 
+-const worker :Workerd.Worker = (
+-  modules = [
+-    (name = "worker", esModule = embed "fetch-redirect-test.js" )
+-  ],
+-  compatibilityFlags = ["nodejs_compat", "strip_authorization_on_cross_origin_redirect", "experimental"],
+-  bindings = [
+-    (name = "Server", service = (name = "fetch-redirect-test-target", entrypoint = "Server")),
+-    (name = "defaultExport", service = "fetch-redirect-test-target"),
+-  ]
+-);
++const modules :List(Workerd.Worker.Module) = [
++  (name = "worker", esModule = embed "fetch-redirect-test.js"),
++];
+diff --git a/src/workerd/io/compatibility-date.capnp b/src/workerd/io/compatibility-date.capnp
+index 4a19d76a9..d988681eb 100644
+--- a/src/workerd/io/compatibility-date.capnp
++++ b/src/workerd/io/compatibility-date.capnp
+@@ -1841,4 +1841,12 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
+   # caches as the snapshot recorded them, instead of invalidating them at startup. The snapshot is
+   # collected with the Worker's files and packages already in place, so the caches still describe
+   # them, and rebuilding them is a large part of startup.
++
++  fetchRedirectError @207 :Bool
++      $compatEnableFlag("fetch_redirect_error")
++      $compatDisableFlag("no_fetch_redirect_error")
++      $compatEnableDate("2026-12-22");
++  # Accepts redirect: "error" on a Request. Fetch rejects with a TypeError on a redirect status,
++  # even without a Location header, and never follows it. Without the flag, constructing the
++  # Request throws before a request is sent.
+ }
+diff --git a/src/wpt/BUILD.bazel b/src/wpt/BUILD.bazel
+index c653c9393..4ccbd228e 100644
+--- a/src/wpt/BUILD.bazel
++++ b/src/wpt/BUILD.bazel
+@@ -96,7 +96,7 @@ wpt_test(
+ wpt_test(
+     name = "fetch/api",
+     size = "large",
+-    compat_flags = ["strip_bom_in_read_all_text"],
++    compat_flags = ["fetch_redirect_error", "strip_bom_in_read_all_text"],
+     config = "fetch/api-test.ts",
+     served_wpt_files = ["@wpt//:xhr/resources/utf16-bom.json"],
+     start_server = True,
+@@ -113,6 +113,7 @@ wpt_test(
+     name = "fetch/api-ts",
+     size = "large",
+     compat_flags = [
++        "fetch_redirect_error",
+         "strip_bom_in_read_all_text",
+         "typescript_implemented_streams",
+     ],
