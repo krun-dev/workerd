@@ -135,8 +135,10 @@ def native_arch():
 
 
 def published_flags(flags):
-    # Cache directories are local to the build host and do not affect the binary.
-    return [flag for flag in flags if not flag.startswith(('--repository_cache=', '--disk_cache='))]
+    # Cache directories and local execution options do not affect the binary.
+    omitted_exact = {'--nobuild_runfile_links', '--noexperimental_check_external_repository_files'}
+    return [flag for flag in flags
+            if flag not in omitted_exact and not flag.startswith(('--repository_cache=', '--disk_cache='))]
 
 
 def build():
@@ -162,6 +164,8 @@ def build():
         raise RuntimeError('Use positive jobs and at least 1024 MiB build memory.')
     cache_root = cache if native else Path('/cache')
     flags = [f'--repository_cache={cache_root}/repository',
+             '--nobuild_runfile_links',
+             '--noexperimental_check_external_repository_files',
              '--config=release_linux', '--strip=always',
              '--@v8//:v8_enable_pointer_compression_shared_cage=False',
              f'--jobs={jobs}', f'--local_resources=memory={memory}']

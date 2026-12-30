@@ -15,8 +15,9 @@ import distro
 
 class PackageTests(unittest.TestCase):
     def test_published_flags_omit_host_cache_directories(self):
-        flags = ['--repository_cache=/private/build/cache', '--config=release_linux',
-                 '--disk_cache=/private/build/actions', distro.TARGET]
+        flags = ['--repository_cache=/private/build/cache', '--nobuild_runfile_links',
+                 '--noexperimental_check_external_repository_files',
+                 '--config=release_linux', '--disk_cache=/private/build/actions', distro.TARGET]
         self.assertEqual(distro.published_flags(flags), ['--config=release_linux', distro.TARGET])
 
     def test_native_architectures_and_unsupported_hosts(self):

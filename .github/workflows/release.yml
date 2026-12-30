@@ -75,6 +75,15 @@ jobs:
         run: |
           upstream=$(git -C upstream/workerd rev-parse HEAD)
           echo "prefix=workerd-bazel-v1-$PLATFORM-$upstream-$BUILDER-" >> "$GITHUB_OUTPUT"
+          echo "repo_key=workerd-bazel-repo-v1-$PLATFORM-$upstream-$BUILDER" >> "$GITHUB_OUTPUT"
+      - name: Restore Bazel repository cache
+        id: bazel_repo_restore
+        if: steps.bazel_cache.outcome == 'success'
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: .build/cache/repository
+          key: ${{ steps.bazel_cache.outputs.repo_key }}
       - name: Restore Bazel action cache
         id: bazel_restore
         if: steps.bazel_cache.outcome == 'success'
@@ -134,6 +143,44 @@ jobs:
         with:
           path: .build/cache/actions
           key: ${{ steps.bazel_cache.outputs.prefix }}${{ github.sha }}
+      - name: Bound Bazel repository cache
+        id: bazel_repo_snapshot
+        if: >-
+          steps.bazel_cache.outcome == 'success' &&
+          steps.bazel_repo_restore.outputs.cache-hit != 'true' &&
+          startsWith(github.ref, 'refs/heads/')
+        continue-on-error: true
+        run: |
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+
+          cache = Path('.build/cache/repository')
+          budget = 3500 * 1024**2
+          files = []
+          size = 0
+          for path in cache.rglob('*'):
+              if path.is_file():
+                  stat = path.stat()
+                  files.append((stat.st_mtime_ns, stat.st_size, path))
+                  size += stat.st_size
+          for _, nbytes, path in sorted(files):
+              if size <= budget:
+                  break
+              path.unlink()
+              size -= nbytes
+          print(f'Bazel repository cache snapshot: {size / 1024**3:.2f} GiB')
+          if size:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  print('ready=true', file=output)
+          PYCODE
+      - name: Save Bazel repository cache
+        if: steps.bazel_repo_snapshot.outputs.ready == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: .build/cache/repository
+          key: ${{ steps.bazel_cache.outputs.repo_key }}
       - name: Download previously verified AMD64 artifact
         if: inputs.reuse_run_id != ''
         uses: actions/download-artifact@v8
